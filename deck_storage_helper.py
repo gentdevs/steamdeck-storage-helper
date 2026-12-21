@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 APP_NAME = "Deck Storage Helper"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 # Overrides exist for the test suite; normal use never sets them.
 HOME = Path(os.environ.get("DSH_HOME") or Path.home())
@@ -1722,7 +1722,12 @@ def start_window(url):
     if not qml or not qml_file.is_file():
         return None
     try:
-        proc = subprocess.Popen([qml, "--quiet", str(qml_file), "--", url], stdin=subprocess.DEVNULL,
+        env = dict(os.environ)
+        # The qml runner hands KDE its own Qt logo as the window icon; turning that off lets
+        # KDE use our launcher's icon (deck-storage-helper.qml.desktop) instead.
+        off = [x for x in env.get("QT_WAYLAND_DISABLED_INTERFACES", "").split(",") if x]
+        env["QT_WAYLAND_DISABLED_INTERFACES"] = ",".join(off + ["xdg_toplevel_icon_manager_v1"])
+        proc = subprocess.Popen([qml, "--quiet", str(qml_file), "--", url], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return None

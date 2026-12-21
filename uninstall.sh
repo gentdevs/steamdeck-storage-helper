@@ -28,6 +28,7 @@ fi
 stop_running
 rm -rf "$DATA/app"
 rm -f "$DATA/instance.json" "$DATA/settings.json" "$HOME/.local/share/applications/deck-storage-helper.desktop" \
+      "$HOME/.local/share/applications/deck-storage-helper.qml.desktop" \
       "$HOME/Desktop/deck-storage-helper.desktop"
 if [ -f "$DATA/history.json" ]; then
   MSG="Deck Storage Helper was removed. Your move log was kept in $DATA so moves can still be undone after reinstalling."

@@ -48,7 +48,9 @@ chmod 700 "$DATA"
 cp "$SRC/deck_storage_helper.py" "$SRC/page.html" "$SRC/window.qml" "$SRC/uninstall.sh" "$DEST/" || fail "Couldn't copy the app files."
 chmod 755 "$DEST/deck_storage_helper.py" "$DEST/uninstall.sh"
 
-cat > "$APPS/deck-storage-helper.desktop" <<ENTRY
+# The launcher is named after the window's app id so KDE shows its icon on the window and taskbar.
+rm -f "$APPS/deck-storage-helper.desktop"  # name used by 0.3.0 and earlier
+cat > "$APPS/deck-storage-helper.qml.desktop" <<ENTRY
 [Desktop Entry]
 Type=Application
 Name=Deck Storage Helper
@@ -63,9 +65,9 @@ Actions=Uninstall;
 Name=Uninstall Deck Storage Helper
 Exec=sh "$DEST/uninstall.sh" --gui
 ENTRY
-chmod 755 "$APPS/deck-storage-helper.desktop"
+chmod 755 "$APPS/deck-storage-helper.qml.desktop"
 if [ -d "$HOME/Desktop" ]; then
-  cp "$APPS/deck-storage-helper.desktop" "$HOME/Desktop/deck-storage-helper.desktop"
+  cp "$APPS/deck-storage-helper.qml.desktop" "$HOME/Desktop/deck-storage-helper.desktop"
   chmod 755 "$HOME/Desktop/deck-storage-helper.desktop"
 fi
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true

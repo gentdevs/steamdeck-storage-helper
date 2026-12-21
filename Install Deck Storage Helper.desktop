@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Deck Storage Helper
+Comment=Double-click to install Deck Storage Helper
+Icon=system-software-install
+Exec=sh -c 'cd "$(dirname "$1")" && exec sh ./install.sh --gui' installer %k
+Terminal=false

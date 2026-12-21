@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deck Storage Helper</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page: #111214; --surface-1: #191919; --surface-2: #222326; --line: #2e3034;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --accent: #338ced;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --sys: #6b6b6b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text-primary);
+  font: 15px/1.45 system-ui, "Noto Sans", "Segoe UI", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+header { position: sticky; top: 0; z-index: 5; background: var(--page); border-bottom: 1px solid var(--line);
+  padding: 14px 24px 0; }
+.top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; font-weight: 650; }
+.usage { color: var(--text-secondary); flex: 1; min-width: 200px; }
+.usage b { color: var(--text-primary); font-weight: 600; }
+.btn { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 14px; }
+.btn:hover { border-color: #4a4d52; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.danger { background: var(--critical); border-color: var(--critical); color: #fff; font-weight: 600; }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.small { padding: 4px 10px; font-size: 13px; }
+nav { display: flex; gap: 4px; margin-top: 12px; }
+nav button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 14px 10px;
+  color: var(--text-secondary); font-weight: 600; }
+nav button.on { color: var(--text-primary); border-bottom-color: var(--accent); }
+.count { background: var(--surface-2); border-radius: 10px; padding: 0 7px; font-size: 12px; margin-left: 4px; }
+main { padding: 20px 24px 60px; max-width: 1150px; margin: 0 auto; }
+.card { background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+.card h2 { font-size: 16px; margin: 0 0 4px; }
+.muted { color: var(--text-secondary); }
+.small { font-size: 13px; }
+/* segmented bar */
+.bar { display: flex; gap: 2px; height: 28px; margin: 14px 0 6px; }
+.seg { border-radius: 4px; min-width: 2px; position: relative; display: flex; align-items: center; padding-left: 6px;
+  font-size: 12px; font-weight: 650; overflow: hidden; white-space: nowrap; }
+.seg:hover { outline: 2px solid var(--text-primary); outline-offset: 1px; }
+.legend { width: 100%; border-collapse: collapse; margin-top: 10px; }
+.legend td { padding: 7px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.legend tr:first-child td { border-top: 0; }
+.legend .sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; vertical-align: -2px; }
+.legend .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.legend tr.hl td { background: var(--surface-2); }
+#tip { position: fixed; pointer-events: none; background: #000; border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; font-size: 13px; display: none; z-index: 20; max-width: 280px; }
+/* stats */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.stat { background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.stat .v { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat .l { color: var(--text-secondary); font-size: 13px; }
+/* filters + sections */
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; }
+.chip { background: var(--surface-1); border: 1px solid var(--line); border-radius: 16px; padding: 5px 12px; font-size: 13px; }
+.chip.on { border-color: var(--accent); background: #16304f; }
+details.sec { background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 12px; }
+details.sec > summary { list-style: none; cursor: pointer; padding: 14px 18px; display: flex; gap: 12px; align-items: baseline; }
+details.sec > summary::-webkit-details-marker { display: none; }
+details.sec > summary::before { content: "▸"; color: var(--text-secondary); transition: transform .15s; display: inline-block; }
+details.sec[open] > summary::before { transform: rotate(90deg); }
+.sec-title { font-weight: 650; }
+.sec-size { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 650; }
+.sec-desc { padding: 0 18px 8px 40px; margin-top: -6px; }
+.row { display: grid; grid-template-columns: 86px 1fr auto; gap: 14px; padding: 11px 18px; border-top: 1px solid var(--line); align-items: start; }
+.row .sz { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; padding-top: 1px; }
+.row .lbl { font-weight: 600; word-break: break-word; }
+.row .path { font-family: ui-monospace, "Noto Sans Mono", monospace; font-size: 12px; color: var(--text-secondary); word-break: break-all; }
+.row .det { font-size: 13px; color: var(--text-secondary); margin-top: 3px; }
+.row .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.badge { display: inline-block; font-size: 12px; font-weight: 650; border-radius: 6px; padding: 1px 7px; margin-left: 6px;
+  border: 1px solid; white-space: nowrap; vertical-align: 1px; }
+.b-safe { color: var(--good); border-color: var(--good); }
+.b-move, .b-steam { color: #6aabf1; border-color: #338ced; }
+.b-review { color: var(--warning); border-color: var(--warning); }
+.b-keep { color: var(--serious); border-color: #7a4630; }
+.b-info { color: var(--text-secondary); border-color: var(--line); }
+.b-moved { color: #9887ef; border-color: #9887ef; }
+.empty { padding: 14px 18px; color: var(--text-secondary); border-top: 1px solid var(--line); }
+code.cmd { display: inline-block; background: #000; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px;
+  font-family: ui-monospace, "Noto Sans Mono", monospace; font-size: 14px; user-select: all; }
+select { font: inherit; background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 10px; max-width: 100%; }
+.warnbox { border-left: 3px solid var(--warning); padding: 8px 12px; background: #2a2412; border-radius: 6px; margin-top: 10px; font-size: 14px; }
+/* modal */
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 30; padding: 20px; }
+.overlay.show { display: flex; }
+.modal { background: var(--surface-1); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; width: 560px; max-width: 100%; max-height: calc(100vh - 40px); overflow-y: auto; }
+.modal h3 { margin: 0 0 10px; font-size: 18px; }
+.modal .what { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+.modal .btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.prog { height: 10px; background: var(--surface-2); border-radius: 5px; overflow: hidden; margin: 14px 0 6px; }
+.prog > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+.prog.indet > div { width: 30% !important; animation: slide 1.2s infinite ease-in-out; }
+@keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+label.ack { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 14px; }
+.ok { color: var(--good); } .err { color: var(--critical); }
+.meters { display: flex; gap: 18px; flex: 1; flex-wrap: wrap; min-width: 240px; }
+.meter { min-width: 210px; flex: 0 1 250px; }
+.meter .mt { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
+.meter .ms { font-size: 12px; color: var(--text-secondary); margin-top: 3px; white-space: nowrap; }
+.meter .mt b { color: var(--text-primary); font-weight: 600; }
+.meter .track { height: 8px; border-radius: 4px; background: var(--surface-2); margin-top: 4px; overflow: hidden; }
+.meter .fill { height: 100%; border-radius: 4px; background: var(--accent); }
+.meter.warn .fill { background: var(--warning); }
+.meter.crit .fill { background: var(--critical); }
+.meter .flag { color: var(--warning); font-weight: 650; }
+.meter.crit .flag { color: var(--critical); }
+.notice { border: 1px solid #5a4a14; background: #221d0c; border-radius: 12px; padding: 14px 18px; margin-bottom: 16px; font-size: 14px; }
+.notice h2 { font-size: 15px; margin: 0 0 6px; color: var(--warning); }
+.notice ul { margin: 6px 0 0; padding-left: 20px; }
+.notice li { margin: 2px 0; }
+footer { color: var(--text-secondary); font-size: 12px; text-align: center; padding: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>Deck Storage Helper</h1>
+    <div class="meters" id="meters"></div>
+    <div class="usage" id="usage" style="flex:0 1 auto;min-width:0"></div>
+    <button class="btn" id="rescan">Rescan</button>
+    <button class="btn" id="quit" title="Stop the helper (it also stops by itself after 15 idle minutes)">Quit</button>
+  </div>
+  <nav>
+    <button class="on" data-tab="understand">What's using my storage</button>
+    <button data-tab="manage">Move &amp; clean <span class="count" id="actcount">0</span></button>
+  </nav>
+</header>
+<main>
+  <section id="tab-understand"></section>
+  <section id="tab-manage" hidden></section>
+</main>
+<footer>Use at your own discretion · Can't delete or move SteamOS, Steam, installed games or their prefixes · Runs only on this device, nothing is uploaded · <a href="#" id="shownotice" style="color:inherit">Read the notice</a></footer>
+<div id="tip"></div>
+
+<div class="overlay" id="terms"><div class="modal" role="dialog" aria-modal="true" style="width:620px">
+  <h3>Before you start: use at your own discretion</h3>
+  <p>Deck Storage Helper is a free, unofficial tool. It isn't made by or affiliated with Valve.</p>
+  <p><b>It's built to never break your Deck.</b> These are hard rules in the code, checked again right before every action:</p>
+  <ul style="padding-left:20px;margin:6px 0">
+    <li>It can't touch SteamOS system files or anything outside your home folder.</li>
+    <li>It can't delete or move Steam itself, its runtimes, installed games, or the Proton prefixes (save data) of installed games.</li>
+    <li>It can't delete your own files or whole folders like Downloads or Documents. It can only move large files to the SD card, and you can move them back.</li>
+    <li>It can only delete things on a short list: caches, shader caches, logs, Trash, unused custom Proton versions, and leftovers from uninstalled games and apps.</li>
+  </ul>
+  <p>Still, <b>deleting is permanent</b>, and you decide what to remove. Leftovers can hold save files for games without Steam Cloud, so back up anything you can't lose. Provided as is, without warranty (MIT license).</p>
+  <label class="ack"><input type="checkbox" id="t-ack"> I understand and use this at my own discretion.</label>
+  <div class="btns"><button class="btn" id="t-quit">Quit</button><button class="btn primary" id="t-ok" disabled>Continue</button></div>
+</div></div>
+
+<div class="overlay" id="confirm"><div class="modal" role="dialog" aria-modal="true">
+  <h3 id="c-title"></h3>
+  <div id="c-body"></div>
+  <div class="btns"><button class="btn" id="c-cancel">Cancel</button><button class="btn primary" id="c-ok"></button></div>
+</div></div>
+
+<div class="overlay" id="progress"><div class="modal" role="dialog" aria-modal="true">
+  <h3 id="p-title"></h3>
+  <div id="p-phase" class="muted"></div>
+  <div class="prog" id="p-bar"><div></div></div>
+  <div id="p-detail" class="muted small" style="word-break:break-all"></div>
+  <div id="p-result" style="margin-top:10px"></div>
+  <div class="btns"><button class="btn primary" id="p-ok" hidden>OK</button></div>
+</div></div>
+
+<script>
+"use strict";
+const qs = new URLSearchParams(location.search);
+let TOKEN = qs.get("t");
+if (TOKEN) { sessionStorage.setItem("dsh_t", TOKEN); history.replaceState(null, "", "/"); }
+else TOKEN = sessionStorage.getItem("dsh_t");
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function fmt(n) {
+  n = n || 0;
+  const u = ["B","KB","MB","GB","TB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i < 2 ? n.toFixed(0) : n >= 100 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+}
+
+const BUCKET_COLOR = { steam: "--s1", prefix: "--s2", shader: "--s3", flatpak: "--s4", appdata: "--s5",
+  files: "--s6", tools: "--s7", other: "--s8", system: "--sys" };
+const BUCKET_HELP = {
+  steam: "Steam itself, the runtimes and Proton versions it downloads, and any games installed on internal storage.",
+  prefix: "Windows setups Proton makes for each Windows game. They can contain saves.",
+  shader: "Pre-built graphics data that reduces stutter. Rebuilds itself if deleted.",
+  flatpak: "Desktop apps from the Discover store, plus the shared runtimes they run on.",
+  appdata: "Settings, logins, caches and downloads of those Flatpak apps (in ~/.var/app).",
+  files: "Desktop, Documents, Downloads, Pictures, Videos and Music.",
+  tools: "Non-Steam launchers and tools: Heroic/Lutris game folders, XIVLauncher, EmuDeck, containers…",
+  other: "Settings, caches and anything else in your home folder.",
+  system: "SteamOS's own data on this partition, the swap file, and space the file system reserves.",
+};
+const SECTIONS = [
+  ["steam", "Steam", "The Steam client, its tools, custom Proton versions and any games installed internally."],
+  ["prefix", "Proton prefixes", "A 'fake Windows C: drive' per Windows game. Steam's own are kept; non-Steam ones can move to the SD card."],
+  ["shader", "Shader caches", "Safe to delete. Games rebuild them, with a little stutter at first."],
+  ["leftovers", "Leftovers", "Things left behind by games and apps that are no longer installed."],
+  ["flatpak", "Flatpak apps (Discover store)", "Apps and the runtimes they share. Uninstall apps in Discover."],
+  ["appdata", "Flatpak app data", "Each Flatpak app's settings and data."],
+  ["files", "Your files and apps", "Your own folders, large files and AppImage programs."],
+  ["tools", "Launchers, emulators and tools", "Folders that non-Steam launchers and tools create."],
+  ["caches", "Caches and trash", "Temporary files that are safe to clear."],
+  ["other", "Other", "Settings folders."],
+  ["system", "System", "Managed by SteamOS. Never touch."],
+];
+const BADGE = { safe: "✓ Safe to clear", move: "→ Can move to SD", steam: "→ Move with Steam", review: "! Check first",
+  keep: "■ Keep", info: "i Info", moved: "↗ On SD card" };
+const ACT_LABEL = { clear: "Clear", delete: "Delete", move: "Move to SD" };
+
+let S = null, tab = "understand", filter = "all", seenJob = null, pollTimer = null;
+const openSecs = new Set(["steam", "prefix", "shader", "leftovers", "files"]);
+
+async function api(path, body) {
+  const opt = { headers: { "X-DSH-Token": TOKEN || "" } };
+  if (body !== undefined) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    S = await api("/api/state");
+    render();
+  } catch (e) {
+    $("#usage").innerHTML = '<span class="err">Lost contact with the helper. It may have closed after being idle: start it again from the Desktop shortcut.</span>';
+    return;
+  }
+  const busy = S.scanning || (S.job && S.job.running);
+  pollTimer = setTimeout(poll, busy ? 700 : 15000);
+}
+
+function meterHTML(label, m) {
+  const p = m.total ? 100 * m.used / m.total : 0;
+  const cls = p >= 95 ? "crit" : p >= 85 ? "warn" : "";
+  const flag = p >= 95 ? '<span class="flag">⚠ almost full</span>' : p >= 85 ? '<span class="flag">⚠ getting full</span>' : "";
+  return `<div class="meter ${cls}" title="${esc(label)}: ${fmt(m.used)} used, ${fmt(m.free)} free of ${fmt(m.total)}">
+    <div class="mt"><b>${esc(label)}</b><span>${flag} <b>${p.toFixed(0)}%</b></span></div>
+    <div class="track" role="meter" aria-label="${esc(label)} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.toFixed(0)}"><div class="fill" style="width:${p.toFixed(1)}%"></div></div>
+    <div class="ms">${fmt(m.used)} of ${fmt(m.total)} · ${fmt(m.free)} free</div></div>`;
+}
+function renderMeters() {
+  const st = S.storage || {};
+  let h = st.internal ? meterHTML("Internal", st.internal) : "";
+  for (const e of (st.external || [])) h += meterHTML(e.label, e);
+  $("#meters").innerHTML = h;
+}
+function render() {
+  renderMeters();
+  $("#terms").classList.toggle("show", !S.accepted);
+  const sc = S.scan;
+  if (sc) {
+    const fs = sc.fs;
+    $("#usage").innerHTML = S.scanning ? `<span class="muted small">rescanning…</span>` : "";
+  } else {
+    $("#usage").textContent = S.scan_error ? "Scan failed: " + S.scan_error : `Scanning… ${S.scan_files.toLocaleString()} files so far`;
+  }
+  const acts = sc ? sc.items.filter(i => i.actions.length).length : 0;
+  $("#actcount").textContent = acts;
+  renderUnderstand();
+  renderManage();
+  renderJob();
+}
+
+/* ---------------- tab 1 ---------------- */
+function renderUnderstand() {
+  const el = $("#tab-understand");
+  const sc = S.scan;
+  if (!sc) { el.innerHTML = `<div class="card"><h2>Looking at your storage…</h2><p class="muted">This takes about 10 to 30 seconds. ${S.scan_files.toLocaleString()} files checked.</p><div class="prog indet"><div></div></div></div>`; return; }
+  const total = sc.fs.total;
+  const parts = sc.buckets.filter(b => b.size > 0).map(b => ({ ...b, color: BUCKET_COLOR[b.key] }));
+  parts.push({ key: "free", label: "Free space", size: sc.fs.free, color: "--free-space" });
+  const safe = sum(sc.items.filter(i => i.safety === "safe" && i.actions.length));
+  const move = sum(sc.items.filter(i => i.safety === "move"));
+  const review = sum(sc.items.filter(i => i.safety === "review" && i.actions.length));
+  let html = `<div class="card"><h2>What fills your internal storage</h2>
+    <div class="muted small">${fmt(total)} drive · hover a block for details · scanned ${sc.files_scanned.toLocaleString()} files in ${sc.seconds}s</div>
+    <div class="bar" id="bar">${parts.map(p => segHTML(p, total)).join("")}</div>
+    <table class="legend" id="legend">${parts.map(p => `<tr data-k="${p.key}"><td style="width:22px"><span class="sw" style="${swStyle(p)}"></span></td>
+      <td><b>${esc(p.label)}</b><div class="muted small">${esc(p.key === "free" ? "Space you can still use." : BUCKET_HELP[p.key] || "")}</div></td>
+      <td class="num">${fmt(p.size)}</td><td class="num muted">${pct(p.size, total)}</td></tr>`).join("")}</table></div>
+  <div class="stats">
+    <div class="stat"><div class="v">${fmt(safe)}</div><div class="l">safe to clear right now</div></div>
+    <div class="stat"><div class="v">${fmt(move)}</div><div class="l">could move to the SD card</div></div>
+    <div class="stat"><div class="v">${fmt(review)}</div><div class="l">leftovers to check</div></div>
+    <div class="stat"><div class="v">${fmt(sc.flatpak.unused_size)}</div><div class="l">Flatpak runtimes that look unused</div></div>
+  </div>
+  <div class="filters">${[["all","Everything"],["safe","Safe to clear"],["move","Can move"],["review","Check first"],["keep","Keep"]]
+    .map(([k,l]) => `<button class="chip ${filter===k?"on":""}" data-f="${k}">${l}</button>`).join("")}</div>`;
+  for (const [key, title, desc] of SECTIONS) {
+    let items = sc.items.filter(i => i.section === key && (i.size >= 1048576 || i.safety === "moved"));
+    if (filter !== "all") items = items.filter(i => filter === "move" ? (i.safety === "move" || i.safety === "steam") : i.safety === filter);
+    if (!items.length) continue;
+    const secSize = sum(items.filter(i => i.safety !== "moved" && !nestedIn(i, items)));
+    html += `<details class="sec" data-sec="${key}" ${openSecs.has(key) ? "open" : ""}><summary><span class="sec-title">${esc(title)}</span>
+      <span class="muted small">${items.length} item${items.length>1?"s":""}</span><span class="sec-size">${fmt(secSize)}</span></summary>
+      <div class="sec-desc muted small">${esc(desc)}</div>${items.map(i => rowHTML(i, false)).join("")}</details>`;
+  }
+  el.innerHTML = html;
+  wireBar();
+}
+function nestedIn(i, items) { return items.some(o => o !== i && o.safety !== "moved" && o.size > 0 && i.path.startsWith(o.path + "/")); }
+function sum(items) { return items.reduce((a, i) => a + i.size, 0); }
+function pct(a, b) { const p = 100 * a / b; return p > 0 && p < 0.1 ? "<0.1%" : (p < 1 ? p.toFixed(1) : p.toFixed(0)) + "%"; }
+function swStyle(p) { return p.key === "free" ? "background:#2a2a2a;border:1px dashed #5a5a5a" : `background:var(${p.color})`; }
+function segHTML(p, total) {
+  const w = 100 * p.size / total;
+  if (w <= 0) return "";
+  const style = p.key === "free" ? "background:repeating-linear-gradient(135deg,#262626 0 6px,#2e2e2e 6px 12px);color:#efefef"
+    : `background:var(${p.color});color:${inkFor(p.color)}`;
+  return `<div class="seg" data-k="${p.key}" style="flex:${w} 0 0;${style}">${w >= 7 ? pct(p.size, total) : ""}</div>`;
+}
+function inkFor(v) {
+  const hex = getComputedStyle(document.documentElement).getPropertyValue(v).trim() || "#888888";
+  const n = parseInt(hex.slice(1), 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const L = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const lum = 0.2126 * L(r) + 0.7152 * L(g) + 0.0722 * L(b);
+  return (1.05) / (lum + 0.05) > (lum + 0.05) / 0.05 ? "#ffffff" : "#111111";
+}
+function wireBar() {
+  const tip = $("#tip"), sc = S.scan;
+  document.querySelectorAll("#bar .seg").forEach(seg => {
+    const k = seg.dataset.k;
+    const b = k === "free" ? { label: "Free space", size: sc.fs.free } : sc.buckets.find(x => x.key === k);
+    seg.addEventListener("mousemove", e => {
+      tip.innerHTML = `<b>${esc(b.label)}</b><br>${fmt(b.size)} · ${pct(b.size, sc.fs.total)} of the drive<br><span class="muted">${esc(k === "free" ? "" : BUCKET_HELP[k])}</span>`;
+      tip.style.display = "block";
+      tip.style.left = Math.min(e.clientX + 14, innerWidth - 300) + "px"; tip.style.top = (e.clientY + 16) + "px";
+      document.querySelectorAll("#legend tr").forEach(r => r.classList.toggle("hl", r.dataset.k === k));
+    });
+    seg.addEventListener("mouseleave", () => { tip.style.display = "none"; document.querySelectorAll("#legend tr").forEach(r => r.classList.remove("hl")); });
+  });
+}
+function rowHTML(i, withActions) {
+  const acts = withActions ? i.actions.map(a => `<button class="btn small ${a === "move" ? "primary" : ""}" data-act="${a}" data-id="${i.id}">${ACT_LABEL[a]}</button>`).join("") : "";
+  return `<div class="row"><div class="sz">${i.safety === "moved" ? "—" : fmt(i.size)}</div>
+    <div><div class="lbl">${esc(i.label)}<span class="badge b-${i.safety}">${BADGE[i.safety] || ""}</span></div>
+    <div class="path">${esc(i.path)}</div><div class="det">${esc(i.detail)}${i.sub ? `<br><span class="small">${esc(i.sub)}</span>` : ""}</div></div>
+    <div class="acts">${acts}</div></div>`;
+}
+
+/* ---------------- tab 2 ---------------- */
+function renderManage() {
+  const el = $("#tab-manage");
+  const sc = S.scan;
+  if (!sc) { el.innerHTML = `<div class="card muted">Waiting for the scan to finish…</div>`; return; }
+  const targets = sc.targets;
+  const t = targets.find(x => x.path === S.target);
+  let html = `<div class="notice"><h2>⚠ Use at your own discretion</h2>
+    Deleting is permanent. Built-in protections, checked again before every action:
+    <ul><li>Never touches SteamOS, Steam itself, installed games, or the prefixes (save data) of installed games.</li>
+    <li>Only offers actions on caches, logs, Trash, unused Proton versions, leftovers and files it can safely move. Core folders are blocked even if asked.</li>
+    <li>Refuses anything a running program is using. Moves are copied and checked before the original is replaced, and can be undone.</li></ul></div>
+    <div class="card"><h2>Where moved items go</h2>`;
+  if (!targets.length) html += `<p class="muted">No microSD card or external drive found. Insert one to move things off internal storage.</p>`;
+  else {
+    html += `<select id="target">${targets.map(x => `<option value="${esc(x.path)}" ${x.path === S.target ? "selected" : ""}>${esc(x.label)} · ${fmt(x.free)} free · ${esc(x.fstype)}</option>`).join("")}</select>
+      <p class="muted small">Moved items go into a <b>DeckStorageHelper</b> folder on it. A link stays in the original place, so Steam and your apps still find them. Keep the card inserted to use them.</p>`;
+    if (t && !t.links) html += `<div class="warnbox">This drive uses ${esc(t.fstype)}, which can't hold the links moves need. Cards formatted by the Steam Deck (ext4) work.</div>`;
+  }
+  html += `</div>`;
+  html += `<div class="card"><h2>Unused Flatpak runtimes</h2>
+    <p class="muted small" style="margin-top:2px">Flatpak can find and remove runtimes nothing uses anymore (${sc.flatpak.unused_size ? fmt(sc.flatpak.unused_size) + " look unused right now" : "nothing looks unused right now, so this is only worth running after you uninstall apps"}). This helper doesn't run it for you; Flatpak shows its list and asks before removing anything. Open <b>Konsole</b> and run:</p>
+    <code class="cmd" id="fpcmd">flatpak uninstall --unused</code> <button class="btn small" id="copycmd">Copy</button></div>`;
+  const groups = [
+    ["safe", "Safe to clear", "These rebuild themselves or aren't needed anymore."],
+    ["move", "Can move to the SD card", "Copied, checked file by file, then swapped for a link. Can be moved back any time."],
+    ["review", "Check first", "Probably leftovers, but they might hold something you want (like saves)."],
+  ];
+  for (const [k, title, desc] of groups) {
+    const items = sc.items.filter(i => i.actions.length && i.safety === k);
+    html += `<div class="card" style="padding:0"><div style="padding:16px 18px 10px"><h2>${title} <span class="muted small">${items.length ? fmt(sum(items)) : ""}</span></h2><div class="muted small">${desc}</div></div>
+      ${items.length ? items.map(i => rowHTML(i, true)).join("") : `<div class="empty">Nothing here right now.</div>`}</div>`;
+  }
+  const hist = S.history || [];
+  html += `<div class="card" style="padding:0"><div style="padding:16px 18px 10px"><h2>Moved to the SD card</h2><div class="muted small">Everything this helper moved. "Move back" copies it to internal storage again.</div></div>
+    ${hist.length ? hist.map(h => `<div class="row"><div class="sz">${fmt(h.size)}</div><div><div class="lbl">${esc(h.label)}</div>
+      <div class="path">${esc(h.original_display)} → ${esc(h.moved_to)}</div>
+      <div class="det">Moved ${new Date(h.time * 1000).toLocaleDateString()}${h.link_ok ? "" : ' · <span class="err">the SD card copy or the link is missing (is the card inserted?)</span>'}</div></div>
+      <div class="acts"><button class="btn small" data-back="${esc(h.id)}" ${h.link_ok ? "" : "disabled"}>Move back</button></div></div>`).join("")
+      : `<div class="empty">Nothing moved yet.</div>`}</div>`;
+  el.innerHTML = html;
+}
+
+/* ---------------- dialogs ---------------- */
+let pending = null;
+function confirmAction(item, act) {
+  const sc = S.scan, t = sc.targets.find(x => x.path === S.target);
+  let title, body, okText, danger = false, ack = false;
+  const what = `<div class="what"><b>${esc(item.label)}</b> · ${fmt(item.size)}<div class="path small muted" style="word-break:break-all">${esc(item.path)}</div></div>`;
+  if (act === "move") {
+    if (!t) return alert("No SD card found.");
+    title = "Move to the SD card?"; okText = "Move";
+    body = what + `<p>It will be copied to <b>${esc(t.label)}</b>, every file checked against the original, and only then is the internal copy replaced by a link. If anything goes wrong, the original stays where it is.</p>
+      <p class="muted small">Afterwards it needs the SD card inserted. You can move it back from this tab any time.</p>`;
+  } else if (act === "clear") {
+    title = "Clear this folder?"; okText = "Clear"; danger = true;
+    body = what + `<p>Everything <b>inside</b> this folder is permanently deleted (the folder itself stays). Files an open program is using are skipped.</p><p class="muted small">${esc(item.detail)}</p><p><b>This can't be undone.</b></p>`;
+  } else {
+    title = "Delete permanently?"; okText = "Delete"; danger = true; ack = item.safety === "review";
+    body = what + `<p class="muted small">${esc(item.detail)}</p><p><b>This permanently deletes it and can't be undone.</b></p>` +
+      (ack ? `<label class="ack"><input type="checkbox" id="c-ack"> I've checked I don't need anything in it (like save files).</label>` : "");
+  }
+  openConfirm(title, body, okText, danger, ack, () => api("/api/action", { id: item.id, action: act, target: S.target }));
+}
+function openConfirm(title, body, okText, danger, ack, fn) {
+  $("#c-title").textContent = title; $("#c-body").innerHTML = body;
+  const ok = $("#c-ok"); ok.textContent = okText; ok.className = "btn " + (danger ? "danger" : "primary");
+  ok.disabled = ack;
+  if (ack) $("#c-ack").addEventListener("change", e => ok.disabled = !e.target.checked);
+  pending = fn; $("#confirm").classList.add("show"); ok.focus();
+}
+$("#c-cancel").onclick = () => { $("#confirm").classList.remove("show"); pending = null; };
+$("#c-ok").onclick = async () => {
+  $("#confirm").classList.remove("show");
+  const fn = pending; pending = null;
+  try { await fn(); seenJob = null; poll(); } catch (e) { alert(e.message); }
+};
+function renderJob() {
+  const j = S.job, ov = $("#progress");
+  if (!j || j.id === seenJob) { ov.classList.remove("show"); return; }
+  ov.classList.add("show");
+  $("#p-title").textContent = j.title;
+  $("#p-phase").textContent = j.running ? j.phase + "…" : (S.scanning ? "Done. Updating the numbers…" : "Finished");
+  const bar = $("#p-bar"), p = j.total ? Math.min(100, 100 * j.done / j.total) : 0;
+  bar.classList.toggle("indet", j.running && !j.total);
+  bar.firstElementChild.style.width = (j.running ? p : 100) + "%";
+  $("#p-detail").textContent = j.running ? (j.total ? `${fmt(j.done)} of ${fmt(j.total)} ` : "") + (j.detail || "") : "";
+  $("#p-result").innerHTML = j.running ? "" : j.error ? `<span class="err">${esc(j.error)}</span>` : `<span class="ok">${esc(j.result || "Done.")}</span>`;
+  const ok = $("#p-ok"); ok.hidden = j.running; ok.onclick = () => { seenJob = j.id; ov.classList.remove("show"); };
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.tab) {
+    tab = b.dataset.tab;
+    document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+    $("#tab-understand").hidden = tab !== "understand"; $("#tab-manage").hidden = tab !== "manage";
+  } else if (b.dataset.f) { filter = b.dataset.f; renderUnderstand(); }
+  else if (b.dataset.act) { const it = S.scan.items.find(i => i.id === b.dataset.id); if (it) confirmAction(it, b.dataset.act); }
+  else if (b.dataset.back) {
+    const h = S.history.find(x => x.id === b.dataset.back);
+    openConfirm("Move back to internal storage?", `<div class="what"><b>${esc(h.label)}</b> · ${fmt(h.size)}<div class="path small muted">${esc(h.original_display)}</div></div>
+      <p>It's copied back, checked file by file, and then the SD card copy is removed.</p>`, "Move back", false, false,
+      () => api("/api/moveback", { id: h.id }));
+  } else if (b.id === "copycmd") {
+    const txt = $("#fpcmd").textContent;
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => b.textContent = "Copied", () => {
+      const r = document.createRange(); r.selectNodeContents($("#fpcmd")); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = "Press Ctrl+C";
+    });
+  }
+});
+document.addEventListener("toggle", e => {
+  const d = e.target; if (d.matches && d.matches("details.sec")) d.open ? openSecs.add(d.dataset.sec) : openSecs.delete(d.dataset.sec);
+}, true);
+document.addEventListener("change", async e => {
+  if (e.target.id === "target") { try { await api("/api/target", { path: e.target.value }); poll(); } catch (err) { alert(err.message); } }
+});
+$("#t-ack").addEventListener("change", e => $("#t-ok").disabled = !e.target.checked);
+$("#t-ok").onclick = async () => { try { await api("/api/accept", {}); poll(); } catch (e) { alert(e.message); } };
+$("#t-quit").onclick = () => $("#quit").click();
+$("#shownotice").onclick = e => { e.preventDefault(); $("#t-ack").checked = false; $("#t-ok").disabled = true; $("#terms").classList.add("show"); };
+$("#rescan").onclick = async () => { await api("/api/scan", {}); poll(); };
+$("#quit").onclick = async () => {
+  try { await api("/api/quit", {}); } catch (e) {}
+  clearTimeout(pollTimer);
+  document.body.innerHTML = '<main><div class="card"><h2>Deck Storage Helper has stopped.</h2><p class="muted">You can close this window. Start it again from the Desktop shortcut or the app menu.</p></div></main>';
+};
+document.documentElement.style.setProperty("--free-space", "#383838");
+if (!TOKEN) $("#usage").innerHTML = '<span class="err">Open this page from the Deck Storage Helper shortcut.</span>';
+else poll();
+</script>
+</body>
+</html>

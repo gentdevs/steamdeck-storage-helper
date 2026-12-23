@@ -203,7 +203,8 @@ footer { color: var(--text-secondary); font-size: 12px; text-align: center; padd
     <li>It can't touch SteamOS system files or anything outside your home folder.</li>
     <li>It can't delete or move Steam itself, its runtimes, installed games, or the Proton prefixes (save data) of installed games.</li>
     <li>It can't delete your own files or whole folders like Downloads or Documents. It can only move large files to the SD card, and you can move them back.</li>
-    <li>It can only delete things on a short list: caches, shader caches, logs, Trash, unused custom Proton versions, and leftovers from uninstalled games and apps.</li>
+    <li>It can only delete things on a short list: caches, shader caches, logs, Trash, custom Proton versions no game or launcher uses, and leftovers from uninstalled games and apps.</li>
+    <li>If something might hold saved games, it warns you separately first and, for leftover prefixes, offers to move it to the SD card instead.</li>
   </ul>
   <p>Still, <b>deleting is permanent</b>, and you decide what to remove. Leftovers can hold save files for games without Steam Cloud, so back up anything you can't lose. Provided as is, without warranty (MIT license).</p>
   <label class="ack"><input type="checkbox" id="t-ack"> I understand and use this at my own discretion.</label>

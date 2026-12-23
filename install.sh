@@ -35,8 +35,31 @@ fail() {
 }
 
 for f in deck_storage_helper.py page.html window.qml uninstall.sh; do
-  [ -f "$SRC/$f" ] || fail "Can't find $f next to the installer. Extract the whole download first, then run the installer from inside that folder."
+  [ -f "$SRC/$f" ] || fail "Some of the app's files are missing. Extract the whole download first (right-click the zip, Extract, Extract archive here), then double-click Install Deck Storage Helper inside the new folder."
 done
+# The downloaded folder (the release zip puts the app files in an "app" folder inside it).
+TOP="$SRC"
+[ "$(basename "$SRC")" = "app" ] && TOP="$(dirname "$SRC")"
+
+offer_cleanup() {
+  # Offer to move the download (this folder and its zip) to the Trash. Only for the release
+  # download, never for a copy of the source code, and only to the Trash, so it can be restored.
+  case "$(basename "$TOP")" in DeckStorageHelper|DeckStorageHelper-v*) ;; *) return 0 ;; esac
+  [ -f "$TOP/Install Deck Storage Helper.desktop" ] || return 0
+  command -v gio >/dev/null 2>&1 || return 0
+  ZIPS=""
+  for z in "$(dirname "$TOP")"/DeckStorageHelper-v*.zip; do [ -f "$z" ] && ZIPS="$ZIPS
+$(basename "$z")"; done
+  kdialog --title "$TITLE" --yesno "Move the download to the Trash?
+
+The app is installed now and doesn't need these any more:
+$(basename "$TOP") folder$ZIPS" --yes-label "Move to Trash" --no-label "Keep them" || return 0
+  OK=1
+  gio trash "$TOP" 2>/dev/null || OK=0
+  for z in "$(dirname "$TOP")"/DeckStorageHelper-v*.zip; do [ -f "$z" ] && { gio trash "$z" 2>/dev/null || OK=0; }; done
+  [ "$OK" = 1 ] || kdialog --title "$TITLE" --sorry "Some of the download couldn't be moved to the Trash. It's safe to delete it yourself from $(dirname "$TOP")."
+  return 0
+}
 command -v python3 >/dev/null 2>&1 || fail "Python 3 wasn't found. SteamOS includes it, so this is unusual."
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "Python 3.9 or newer is needed."
 
@@ -73,13 +96,14 @@ fi
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true
 
 if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
-  if kdialog --title "$TITLE" --yesno "Deck Storage Helper is installed.
+  OPEN=0
+  kdialog --title "$TITLE" --yesno "Deck Storage Helper is installed.
 
-You'll find it on your Desktop and in the app menu (Utilities).
+From now on, open it from the Deck Storage Helper icon on your Desktop, or from the app menu (bottom-left corner) under Utilities.
 
-Open it now?"; then
-    nohup python3 "$DEST/deck_storage_helper.py" >/dev/null 2>&1 &
-  fi
+Open it now?" --yes-label "Open it" --no-label "Not now" && OPEN=1
+  offer_cleanup
+  if [ "$OPEN" = 1 ]; then nohup python3 "$DEST/deck_storage_helper.py" >/dev/null 2>&1 & fi
 else
   say "Installed. Open 'Deck Storage Helper' from the Desktop or the app menu (Desktop Mode)."
 fi

@@ -3,5 +3,5 @@ Type=Application
 Name=Install Deck Storage Helper
 Comment=Double-click to install Deck Storage Helper
 Icon=system-software-install
-Exec=sh -c 'cd "$(dirname "$1")" && exec sh ./install.sh --gui' installer %k
+Exec=sh -c 'd="$(dirname "$1")"; [ -f "$d/app/install.sh" ] && d="$d/app"; cd "$d" && exec sh ./install.sh --gui' installer %k
 Terminal=false

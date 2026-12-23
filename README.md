@@ -15,18 +15,28 @@ Made for the 64 GB Steam Deck, useful on any Deck. Runs in Desktop Mode in its o
 
 ## Install (no terminal needed)
 
-```mermaid
-flowchart LR
-    A["1 · Desktop Mode"] --> B["2 · Download the zip"] --> C["3 · Extract it"] --> D["4 · Double-click Install"] --> E["5 · Open it"]
-```
+About two minutes, all in Desktop Mode:
 
 1. **Switch to Desktop Mode.** Press the **STEAM** button → **Power** → **Switch to Desktop**.
-2. **Download the app.** Open Firefox (or any browser) on the Deck, go to this project's **[Releases page](../../releases/latest)**, and click **`DeckStorageHelper-v….zip`**. It saves to your **Downloads** folder.
-3. **Extract it.** Open **Dolphin** (the folder icon in the taskbar) → **Downloads** → right-click the zip → **Extract** → **Extract archive here**. A **DeckStorageHelper** folder appears.
-4. **Install.** Open that folder and double-click **Install Deck Storage Helper**. If KDE asks whether to run it, choose **Execute** (or **Continue**).
-5. **Done.** A window says it's installed and asks whether to open it now. From then on, it's on your **Desktop** and in the app menu under **Utilities**.
+2. **Download the app.** In Firefox (or any browser) open this project's **[Releases page](../../releases/latest)** and click **`DeckStorageHelper-v….zip`** under *Assets*. It saves to **Downloads**.
+3. **Extract it.** Open **Dolphin** (the folder icon in the taskbar) → **Downloads** → right-click the zip → **Extract** → **Extract archive here**.
+4. **Double-click "Install Deck Storage Helper"** in the new **DeckStorageHelper** folder. If KDE asks whether to run it, choose **Execute** (or **Continue**).
 
-You can delete the downloaded zip and folder afterwards. The app is installed in your home folder, so it survives SteamOS updates. It uses only the Python that comes with SteamOS; nothing else is downloaded or installed.
+   ![The extracted folder](docs/install-folder.png)
+
+5. **Choose whether to open it now.** That's the install done.
+
+   ![Installed](docs/install-done.png)
+
+6. **Tidy up (optional).** It offers to move the zip and the folder to the Trash, since the app doesn't need them any more. Pick **Keep them** if you'd rather not.
+
+   ![Move the download to the Trash?](docs/install-cleanup.png)
+
+From then on, open **Deck Storage Helper** from its icon on your **Desktop** or from the app menu (bottom-left corner) under **Utilities**. The first time it opens, it shows a short notice about what it will and won't touch; tick the box and press **Continue**.
+
+The app lives in your home folder, so it survives SteamOS updates. It uses only the Python that comes with SteamOS; nothing else is downloaded. **To update**, install a newer zip the same way: your settings and move history are kept.
+
+**Gaming Mode:** it's a Desktop Mode app. It isn't added to your Steam library, and we haven't tested it from Gaming Mode, so switch to Desktop Mode to use it.
 
 **To uninstall:** right-click **Deck Storage Helper** in the app menu → **Uninstall Deck Storage Helper**. You can also double-click **Uninstall Deck Storage Helper** in the downloaded folder. Anything you moved to the SD card stays there and keeps working.
 

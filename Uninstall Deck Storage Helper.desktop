@@ -3,5 +3,5 @@ Type=Application
 Name=Uninstall Deck Storage Helper
 Comment=Double-click to remove Deck Storage Helper
 Icon=edit-delete
-Exec=sh -c 'cd "$(dirname "$1")" && exec sh ./uninstall.sh --gui' uninstaller %k
+Exec=sh -c 'd="$(dirname "$1")"; [ -f "$d/app/uninstall.sh" ] && d="$d/app"; cd "$d" && exec sh ./uninstall.sh --gui' uninstaller %k
 Terminal=false

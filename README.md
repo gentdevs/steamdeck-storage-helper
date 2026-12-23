@@ -34,7 +34,7 @@ You can delete the downloaded zip and folder afterwards. The app is installed in
 <summary>Prefer the terminal?</summary>
 
 ```bash
-git clone <this repository's URL> && cd deck-storage-helper && sh install.sh
+git clone <this repository's URL> && cd steamdeck-storage-helper && sh install.sh
 ```
 Uninstall with `sh uninstall.sh`.
 </details>

@@ -27,7 +27,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Deck Storage Helper"
 VERSION = "0.3.1"
@@ -210,6 +210,7 @@ class SizeIndex:
         self.dev = dev
         self.files = 0
         self.progress = progress
+        self.skip = set()  # (dev, inode) of folders already walked under another name (bind mounts)
 
     def walk(self, root):
         root = str(root)
@@ -244,6 +245,8 @@ class SizeIndex:
                         if p in self.own:
                             continue  # already walked on its own
                         self.own[p] = st.st_blocks * 512
+                        if (st.st_dev, st.st_ino) in self.skip:
+                            continue  # the same folder seen through another path: count it once
                         stack.append(p)
                     else:
                         if st.st_nlink > 1:
@@ -382,8 +385,13 @@ def steam_info(steam_root):
             if not appid.isdigit():
                 continue
             name = ci_get(st, "name") or ("App " + appid)
+            try:
+                sod = int(ci_get(st, "SizeOnDisk") or 0)
+            except ValueError:
+                sod = 0
             info["games"][appid] = {"name": name, "installdir": ci_get(st, "installdir") or "",
-                                    "library": lib, "internal": internal, "tool": bool(TOOL_NAME.match(name))}
+                                    "library": lib, "internal": internal, "tool": bool(TOOL_NAME.match(name)),
+                                    "size_on_disk": sod}
     # Non-Steam shortcuts (names only; they are shown locally, never stored).
     try:
         users = list((steam_root / "userdata").iterdir())
@@ -586,6 +594,9 @@ class Scanner:
         self.progress = progress
         self.items = []
         self.actions = {}  # id -> {"path", "actions", "kind", "label", "group"}
+        self.by_path = {}  # real path -> item, for the storage map's labels and buttons
+        self.tree = None
+        self.tree_lock = threading.Lock()
 
     def add(self, path, section, label, detail, safety, actions=(), kind="dir", size=None, sub="", group="Other",
             name_hint=None):
@@ -595,6 +606,7 @@ class Scanner:
         it = {"id": iid, "section": section, "label": label, "detail": detail, "safety": safety,
               "actions": list(actions), "path": display_path(p), "size": size, "sub": sub, "kind": kind}
         self.items.append(it)
+        self.by_path.setdefault(p, it)
         if actions:
             self.actions[iid] = {"path": p, "actions": list(actions), "kind": kind, "label": label,
                                  "group": group, "name_hint": name_hint or os.path.basename(p), "safety": safety}
@@ -610,6 +622,12 @@ class Scanner:
             for sub in ("app", "runtime"):
                 self.idx.walk(os.path.join(store, sub))
             self.idx.walk(store)
+            try:
+                st = os.stat(store)
+                self.idx.skip.add((st.st_dev, st.st_ino))  # SteamOS also shows it under /home/.steamos/offload
+            except OSError:
+                pass
+        self.store = store
         self.idx.walk(home)
         parent = str(HOME.parent)
         parent_walked = False
@@ -624,6 +642,7 @@ class Scanner:
         fs = fs_usage(home)
         steam_root = find_steam_root()
         si = steam_info(steam_root)
+        self.steam_root, self.si, self.parent_walked, self.fs = steam_root, si, parent_walked, fs
         buckets = {k: 0 for k, _ in BUCKETS}
 
         # --- Steam
@@ -980,6 +999,476 @@ class Scanner:
                             consider(e.path, st, True)
                         elif top in USER_DIRS and size >= 50 * MiB:
                             consider(e.path, st, False)
+
+
+# ----------------------------------------------------------------- storage map (drill-down view)
+#
+# Read-only. Built from the scan's size index, so opening a level costs a folder listing at most.
+# Any delete or move still goes through the scan's items and check_allowed.
+
+STEAM_LABELS = {
+    "steamapps": ("Steam games and game data", "Installed games, Proton prefixes, shader caches and downloads."),
+    "steamapps/common": ("Installed games and Steam tools", "One folder per game or Steam tool installed on this drive."),
+    "steamapps/compatdata": ("Proton prefixes", "A small Windows setup per Windows game ('fake C: drive'). Can hold saves."),
+    "steamapps/shadercache": ("Shader caches", "Pre-built graphics data per game. Rebuilds itself if deleted."),
+    "steamapps/workshop": ("Workshop mods", "Mods and maps you subscribed to in the Steam Workshop."),
+    "steamapps/downloading": ("Unfinished downloads", "Game updates Steam is downloading or has paused."),
+    "steamapps/temp": ("Steam temporary files", "Scratch space Steam uses while installing."),
+    "steamapps/sourcemods": ("Source engine mods", "Mods for older Valve games."),
+    "ubuntu12_32": ("Steam client parts (32-bit)", "Part of the Steam app itself."),
+    "ubuntu12_64": ("Steam client parts (64-bit)", "Part of the Steam app itself."),
+    "steamrt64": ("Steam runtime", "The libraries the Steam app runs on."),
+    "steamrt32": ("Steam runtime (32-bit)", "The libraries the Steam app runs on."),
+    "package": ("Steam client update files", "Downloaded Steam updates. Steam manages these itself."),
+    "appcache": ("Steam's cached library info", "Store, library and artwork info Steam keeps so it starts faster."),
+    "config": ("Steam settings", "Steam's own settings, including which Proton each game uses."),
+    "userdata": ("Your Steam account data", "Per-game settings, controller layouts, screenshots and your shortcuts."),
+    "depotcache": ("Download bookkeeping", "Small files Steam uses to check downloads."),
+    "logs": ("Steam logs", "Steam's log files."),
+    "compatibilitytools.d": ("Custom Proton versions", "Proton versions added by hand or with ProtonUp-Qt / ProtonPlus."),
+    "steamui": ("Steam's interface", "The look of Steam and Gaming Mode."),
+    "clientui": ("Steam's interface (older parts)", "Part of the Steam app itself."),
+    "controller_base": ("Controller configurations", "Steam Input layouts."),
+    "linux32": ("Steam client libraries (32-bit)", "Part of the Steam app itself."),
+    "linux64": ("Steam client libraries (64-bit)", "Part of the Steam app itself."),
+    "bootstrap.tar.xz": ("Steam's repair package", "Steam keeps this to reinstall itself if something breaks."),
+}
+
+FLATPAK_LABELS = {
+    "": ("Discover apps and runtimes", "Apps installed from the Discover store (Flatpak) and the shared runtimes they need. "
+         "SteamOS keeps them on this drive, in /var/lib/flatpak."),
+    "app": ("Apps", "One folder per app installed from Discover."),
+    "runtime": ("Runtimes", "Shared libraries apps run on, plus graphics drivers and translations. Flatpak installs "
+                "and removes these by itself."),
+    "repo": ("Flatpak's shared file store", "Files Flatpak keeps once and shares between apps and runtimes."),
+    "appstream": ("Store catalog", "App descriptions and icons for Discover."),
+}
+
+FLATPAK_PARTS = {
+    "files": ("Program files", "The app or runtime itself."),
+    "export": ("Menu entries and icons", "What the app shows in the app menu."),
+    "deploy": ("Install info", "Flatpak's notes about this install."),
+    "metadata": ("Install info", ""),
+}
+
+RUNTIME_NAMES = [
+    (r"\.GL32\.", "32-bit graphics drivers"), (r"\.GL\.", "Graphics drivers"),
+    (r"\.Debug$", "Debug files"), (r"\.ffmpeg", "Video and audio codecs"), (r"openh264", "Video codec (H.264)"),
+    (r"^org\.freedesktop\.Platform$", "Freedesktop base runtime"), (r"^org\.kde\.Platform$", "KDE runtime"),
+    (r"^org\.gnome\.Platform$", "GNOME runtime"), (r"^org\.winehq\.Wine", "Wine runtime"),
+    (r"\.Compat\.i386", "32-bit support"), (r"^org\.freedesktop\.Sdk", "Developer tools (SDK)"),
+    (r"^com\.valvesoftware\.Steam\.Utility", "Steam add-on"), (r"codecs-extra", "Extra video codecs"),
+    (r"\.amd\.amf", "AMD video encoding"), (r"Gtk3theme|\.WaylandDecoration\.|KStyle", "App theme"),
+]
+
+HOME_LABELS = {
+    ".local": ("Hidden app data (.local)", "Where apps and launchers keep their data and settings."),
+    ".local/share": ("Shared app data", "Data that apps and launchers keep: Steam lives here, along with others."),
+    ".local/state": ("App history and state", "Recent files, window positions and similar small things."),
+    ".local/share/Steam": ("Steam", "The Steam app and everything it keeps on this drive."),
+    ".steam": ("Links to Steam", "Shortcuts pointing at the Steam folder. Takes no real space."),
+    ".var": ("Discover apps' data", "Each Discover (Flatpak) app's own settings, saves, logins, caches and downloads."),
+    ".var/app": ("Discover apps' data", "One folder per Discover (Flatpak) app."),
+    ".local/share/flatpak": ("Discover apps for this user only", "Flatpak apps installed just for you."),
+    "Games/Heroic/Prefixes": ("Heroic's Windows setups (prefixes)", "One per Windows game in Heroic. Can hold saves."),
+    "Games/Heroic": ("Heroic games", "Games and prefixes Heroic installed on this drive."),
+}
+
+VARAPP_SUB = {
+    "cache": ("Cache", "Temporary files. Safe to clear with the app closed."),
+    "config": ("Settings", "This app's settings (and for some launchers, their tools and game settings)."),
+    "data": ("Data", "Saves, downloads, logins and other files this app keeps."),
+    ".local": ("Data (.local)", "More files this app keeps."),
+}
+
+KEEP_APPS = {"org.libretro.RetroArch": "This holds your RetroArch saves, save states and settings. Keep it."}
+
+HEROIC_SUB = {
+    "config/heroic": ("Heroic's files", "Heroic's settings, downloaded tools and game settings."),
+    "config/heroic/tools": ("Wine and Proton versions", "Compatibility tools Heroic downloaded. Remove unused ones in Heroic's Wine Manager."),
+    "config/heroic/tools/proton": ("Proton versions", "Proton builds Heroic downloaded."),
+    "config/heroic/tools/wine": ("Wine versions", "Wine builds Heroic downloaded."),
+    "config/heroic/tools/runtimes": ("Runtimes", "Shared runtimes Heroic uses to run games."),
+    "config/heroic/GamesConfig": ("Per-game settings", "Heroic's settings for each game."),
+    "config/heroic/icons": ("Game icons", ""),
+    "config/heroic/images-cache": ("Artwork cache", "Game artwork Heroic downloaded. Rebuilds itself."),
+    "config/heroic/legendaryConfig": ("Epic Games data", "Heroic's Epic library info."),
+    "config/heroic/gogdlConfig": ("GOG data", "Heroic's GOG library info."),
+    "config/heroic/nileConfig": ("Amazon Games data", "Heroic's Amazon library info."),
+}
+
+SYSTEM_LABELS = {
+    ".steamos": ("SteamOS data on this drive", "SteamOS keeps some of its own files here: logs, caches and system app data."),
+    ".steamos/offload": ("SteamOS data on this drive", "System folders SteamOS moved here to save space on the system drive."),
+    ".steamos/offload/var": ("System data", "Logs, caches and system app data."),
+    ".steamos/offload/var/log": ("System logs", "SteamOS's logs. The system trims these itself."),
+    ".steamos/offload/var/cache": ("System cache", "Package and other system caches. Managed by SteamOS."),
+    ".steamos/offload/var/lib": ("System app data", "Data that system services keep."),
+    ".steamos/offload/var/lib/flatpak": ("Discover apps", "The same folder as /var/lib/flatpak, counted under Discover apps."),
+    ".steamos/offload/var/tmp": ("System temporary files", ""),
+    "lost+found": ("File system repair folder", "Used by disk checks. Normally empty; this app can't look inside."),
+    "swapfile": ("Swap file", "Extra memory space SteamOS uses when RAM fills up. Part of the system."),
+}
+
+TREE_MAX_CHILDREN = 60
+TREE_PREVIEW = 14
+
+
+class StorageTree:
+    """Everything on the internal drive as nested blocks, from the scan's size index."""
+
+    def __init__(self, sc):
+        self.sc = sc
+        self.idx = sc.idx
+        self.cache = {}
+        self.kids = {}
+        for p, par in self.idx.parent.items():
+            if par is not None:
+                self.kids.setdefault(par, []).append(p)
+        self.home = str(HOME)
+        self.parent = str(HOME.parent) if sc.parent_walked else None
+        self.store = sc.store
+        self.user_store = str(HOME / ".local/share/flatpak")
+        root = sc.steam_root
+        self.steam = str(root) if root and is_within(root, HOME) else None
+        self.names = getattr(sc, "fp_names", {})
+        si = sc.si
+        self.games = si["games"]
+        self.shortcuts = si["shortcuts"]
+        # What Steam itself counts on this drive: its installed apps (games and Steam tools).
+        self.steam_dirs = []
+        steam_counted = 0
+        if self.steam:
+            sa = os.path.join(self.steam, "steamapps")
+            for g in self.games.values():
+                if g["internal"] and g["installdir"]:
+                    d = os.path.join(sa, "common", g["installdir"])
+                    if d in self.idx.own:
+                        self.steam_dirs.append(d)
+                    steam_counted += g.get("size_on_disk") or self.idx.size(d)
+            ws = os.path.join(sa, "workshop")
+            if self.idx.size(ws) > 0:
+                self.steam_dirs.append(ws)
+            self.prefixes = os.path.join(sa, "compatdata")
+            self.shaders = os.path.join(sa, "shadercache")
+        self.steam_counted = steam_counted
+        # Folders shown in their own place at the top, left out of "the rest" views.
+        self.excl = set(self.steam_dirs)
+        if self.steam:
+            self.excl |= {self.steam, self.prefixes, self.shaders}
+        self.excl |= {self.home + "/.var", self.user_store}
+        self.excl = {e for e in self.excl if e in self.idx.own}
+
+    # ---- helpers
+    def size(self, p):
+        return self.idx.total.get(p, 0)
+
+    def excl_inside(self, p):
+        """Bytes under p that are shown elsewhere (only the outermost of nested exclusions counts)."""
+        inside = [e for e in self.excl if is_within(e, p)]
+        return sum(self.size(e) for e in inside if not any(is_within(e, o) for o in inside))
+
+    def node(self, nid, label, size, detail="", expandable=True, path=None, cat=None, tone=None):
+        n = {"id": nid, "label": label, "size": size, "detail": detail, "expandable": expandable,
+             "path": display_path(path) if path else "", "cat": cat, "tone": tone}
+        it = self.sc.by_path.get(path) if path else None
+        if it:
+            n["safety"] = it["safety"]
+            if it["actions"]:
+                n["item"] = it["id"]
+                n["actions"] = it["actions"]
+        return n
+
+    def describe(self, p):
+        """Plain-English label and explanation for a real folder or file."""
+        it = self.sc.by_path.get(p)
+        name = os.path.basename(p)
+        if self.parent and (p == self.parent or is_within(p, self.parent)) and not (p == self.home or is_within(p, self.home)):
+            rel = os.path.relpath(p, self.parent)
+            if rel in SYSTEM_LABELS:
+                return SYSTEM_LABELS[rel]
+            if self.store and rel.startswith(".steamos/offload/var/lib/flatpak/"):
+                return name, "Counted under Discover apps."
+        if self.store and (p == self.store or is_within(p, self.store)):
+            rel = "" if p == self.store else os.path.relpath(p, self.store)
+            parts = rel.split("/")
+            if rel in FLATPAK_LABELS:
+                return FLATPAK_LABELS[rel]
+            if it:
+                return it["label"], it["detail"] + (("  " + it["sub"]) if it.get("sub") else "")
+            if parts[0] == "app" and len(parts) == 2:
+                return self.names.get(name, name), "A Discover app. Uninstall it in Discover if you don't use it."
+            if parts[0] == "runtime" and len(parts) == 2:
+                return runtime_name(name, self.names), "Flatpak ID: " + name
+            if parts[0] == "runtime" and len(parts) == 4:
+                return "%s %s" % (runtime_name(parts[1], self.names), parts[3]), "Version %s of %s." % (parts[3], parts[1])
+            if parts[0] in ("app", "runtime") and len(parts) == 3:
+                return name, "Processor type folder."
+            if parts[0] in ("app", "runtime") and len(parts) == 5:
+                return "Installed version", "The version Flatpak has installed (an ID of the exact build)."
+            if parts[0] in ("app", "runtime") and len(parts) == 6 and name in FLATPAK_PARTS:
+                return FLATPAK_PARTS[name]
+            return name, ""
+        if self.steam and (p == self.steam or is_within(p, self.steam)):
+            rel = "" if p == self.steam else os.path.relpath(p, self.steam)
+            parts = rel.split("/")
+            if rel == "":
+                return HOME_LABELS[".local/share/Steam"]
+            if it:
+                return it["label"], it["detail"]
+            if STEAM_LABELS.get(rel):
+                return STEAM_LABELS[rel]
+            if len(parts) == 3 and parts[:2] == ["steamapps", "common"]:
+                for g in self.games.values():
+                    if g["installdir"] == parts[2] and g["internal"]:
+                        return g["name"], "Installed by Steam."
+                return "Leftover folder: " + parts[2], "No installed Steam game or tool uses this folder."
+            if len(parts) == 3 and parts[1] in ("compatdata", "shadercache"):
+                gname = self.game_name(parts[2])
+                kind = "Proton prefix" if parts[1] == "compatdata" else "Shader cache"
+                return ("%s: %s" % (kind, gname)) if gname else ("%s (ID %s)" % (kind, parts[2])), ""
+            if len(parts) == 4 and parts[1:3] == ["workshop", "content"]:
+                gname = self.game_name(parts[3])
+                return "Mods for " + (gname or "App " + parts[3]), "Workshop items for this game."
+            if len(parts) >= 4 and parts[1] == "compatdata":
+                sub = "/".join(parts[3:])
+                pfx = {"pfx": ("Windows setup", "The prefix's C: drive and Windows settings."),
+                       "pfx/drive_c": ("C: drive", "The fake Windows C: drive."),
+                       "pfx/drive_c/users": ("Windows user folders", "Saves are often in here."),
+                       "pfx/drive_c/users/steamuser": ("Windows user folder", "Saves are often in Documents or AppData in here."),
+                       "pfx/drive_c/windows": ("Windows system files", "Made by Proton. Rebuilt if the prefix is recreated."),
+                       "pfx/drive_c/Program Files": ("Program Files", "Programs installed into this prefix."),
+                       "pfx/drive_c/Program Files (x86)": ("Program Files (x86)", "Programs installed into this prefix.")}
+                if sub in pfx:
+                    return pfx[sub]
+            return name, ""
+        if p == self.home:
+            return "Your home folder", "Your own folder, where apps and launchers keep their files."
+        if is_within(p, self.home):
+            rel = os.path.relpath(p, self.home)
+            parts = rel.split("/")
+            if len(parts) >= 3 and parts[:2] == [".var", "app"]:
+                fid = parts[2]
+                nm = self.names.get(fid, fid)
+                sub = "/".join(parts[3:])
+                if fid == "com.heroicgameslauncher.hgl" and sub in HEROIC_SUB:
+                    return HEROIC_SUB[sub]
+                if len(parts) == 3:
+                    keep = KEEP_APPS.get(fid)
+                    if keep:
+                        return nm + " (data)", keep
+                    if it:
+                        return it["label"], it["detail"]
+                    return nm + " (data)", "Settings, saves, logins and downloads for %s." % nm
+                if len(parts) == 4 and parts[3] in VARAPP_SUB:
+                    if parts[3] == "data" and fid in KEEP_APPS:
+                        return "Data (your saves)", KEEP_APPS[fid]
+                    return VARAPP_SUB[parts[3]]
+            if rel in HOME_LABELS:
+                return HOME_LABELS[rel]
+            if it:
+                return it["label"], it["detail"]
+            for krel, _sec, label, detail, _s, _a, _b in KNOWN_PATHS:
+                if krel == rel:
+                    return label, detail
+            if rel in USER_DIRS:
+                return "Your %s folder" % rel, "Files you saved here."
+            if len(parts) == 1 and name.startswith("."):
+                return name, "A hidden folder an app or tool made for its files."
+        return name, ""
+
+    def game_name(self, aid):
+        if aid in self.games:
+            return self.games[aid]["name"]
+        return self.shortcuts.get(aid)
+
+    def dir_node(self, p, filtered=False, cat=None):
+        size = self.size(p) - (self.excl_inside(p) if filtered else 0)
+        has_excl = filtered and any(is_within(e, p) for e in self.excl)
+        label, detail = self.describe(p)
+        tone = "keep" if any(p.endswith("/" + k) for k in KEEP_APPS) else None
+        return self.node(("f:" if has_excl else "d:") + p, label, size, detail, bool(self.kids.get(p)) or self._has_files(p),
+                         path=p, cat=cat, tone=tone)
+
+    def _has_files(self, p):
+        return self.idx.own.get(p, 0) > 8192
+
+    def file_node(self, p, size):
+        label, detail = self.describe(p)
+        if label == os.path.basename(p) and not detail:
+            detail = "A file."
+        return self.node("file:" + p, label, size, detail, False, path=p)
+
+    # ---- levels
+    def top(self):
+        sc = self.sc
+        used = sc.fs["used"]
+        steam_games = sum(self.size(d) for d in self.steam_dirs)
+        kids = []
+        if self.store:
+            kids.append(self.dir_node(self.store, cat="flatpak"))
+        if os.path.isdir(self.user_store) and self.size(self.user_store):
+            kids.append(self.dir_node(self.user_store, cat="flatpak"))
+        var = self.home + "/.var"
+        if var in self.idx.own:
+            n = self.dir_node(var, cat="appdata")
+            kids.append(n)
+        if self.steam:
+            n = self.dir_node(self.steam, filtered=True, cat="steam")
+            n["label"], n["detail"] = "Steam app and its runtimes", (
+                "The Steam client, its runtimes, settings, update files and downloads. Steam doesn't count its own "
+                "files as games.")
+            kids.append(n)
+            for p, label, detail, cat in (
+                    (self.prefixes, "Proton prefixes", "A small Windows setup per Windows game, even for games on the SD "
+                     "card. Can hold saves. Steam doesn't count these as games.", "prefix"),
+                    (self.shaders, "Shader caches", "Pre-built graphics data per game, even for games on the SD card. "
+                     "Rebuilds itself if deleted.", "shader")):
+                if p in self.idx.own:
+                    n = self.dir_node(p, cat=cat)
+                    n["label"], n["detail"] = label, detail
+                    kids.append(n)
+        n = self.dir_node(self.home, filtered=True, cat="home")
+        n["label"], n["detail"] = "Other things in your home folder", (
+            "Launchers, emulators, tools, caches and your own files that aren't in the groups above.")
+        kids.append(n)
+        if self.parent:
+            swap = os.path.join(self.parent, "swapfile")
+            try:
+                st = os.lstat(swap)
+                if stat.S_ISREG(st.st_mode):
+                    n = self.file_node(swap, st.st_blocks * 512)
+                    n["cat"] = "system"
+                    kids.append(n)
+            except OSError:
+                pass
+            sysd = os.path.join(self.parent, ".steamos")
+            if sysd in self.idx.own:
+                kids.append(self.dir_node(sysd, cat="system"))
+        counted = steam_games + sum(k["size"] for k in kids)
+        rest = max(0, used - counted)
+        kids.append(self.node("reserved", "Reserved and unreadable", rest,
+                              "File system bookkeeping, plus system folders this app isn't allowed to look inside. "
+                              "Managed by SteamOS.", False, cat="system"))
+        kids = [k for k in kids if k["size"] > 0]
+        kids.sort(key=lambda k: -k["size"])
+        non_steam = sum(k["size"] for k in kids)
+        games = self.node("steam-games", "Steam games and tools", steam_games,
+                          "What Steam counts on this drive: games and Steam tools (like Proton and the Steam Linux "
+                          "Runtime) it installed here. Steam reports %s for these." % human(self.steam_counted),
+                          bool(self.steam_dirs), cat="games")
+        other = self.node("non-steam", "Everything else (\"non-Steam\" in Gaming Mode)", non_steam,
+                          "Gaming Mode's storage screen lumps all of this together as non-Steam: Discover apps, "
+                          "Steam's own app and its prefixes and caches, other launchers, the swap file and SteamOS data.",
+                          True, cat="other")
+        self.cache["non-steam"] = kids
+        return [n for n in (other, games) if n["size"] > 0]
+
+    def children(self, nid):
+        if nid in self.cache:
+            return self.cache[nid]
+        if nid == "root":
+            kids = self.top()
+        elif nid == "non-steam":
+            self.top()
+            kids = self.cache["non-steam"]
+        elif nid == "steam-games":
+            kids = [self.dir_node(d) for d in self.steam_dirs]
+        elif nid.startswith("d:") or nid.startswith("f:"):
+            p = nid[2:]
+            if p not in self.idx.own:
+                raise KeyError(nid)
+            kids = self.list_dir(p, nid.startswith("f:"))
+        else:
+            raise KeyError(nid)
+        kids = [k for k in kids if k["size"] > 0]
+        kids.sort(key=lambda k: -k["size"])
+        if len(kids) == 1 and kids[0]["expandable"] and kids[0]["id"][:2] in ("d:", "f:"):
+            kids = self.children(kids[0]["id"])  # skip folders that only hold one folder
+        if len(kids) > TREE_MAX_CHILDREN:
+            rest = kids[TREE_MAX_CHILDREN - 1:]
+            kids = kids[:TREE_MAX_CHILDREN - 1] + [self.node("more:" + nid, "%d smaller items" % len(rest),
+                                                             sum(k["size"] for k in rest), "Each is small.", False)]
+        self.cache[nid] = kids
+        return kids
+
+    def list_dir(self, p, filtered):
+        kids = []
+        for c in self.kids.get(p, []):
+            if filtered and c in self.excl:
+                continue
+            kids.append(self.dir_node(c, filtered))
+        # Files directly inside: their sizes come from the folder itself (the index only keeps folders).
+        files_total = 0
+        listed = []
+        try:
+            with os.scandir(p) as it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                        listed.append((e.path, st.st_blocks * 512))
+            own_dir = os.lstat(p).st_blocks * 512
+        except OSError:
+            own_dir = 0
+        listed.sort(key=lambda x: -x[1])
+        small = 0
+        nsmall = 0
+        for fp, sz in listed:
+            files_total += sz
+            if sz >= MiB or len(kids) < 20:
+                kids.append(self.file_node(fp, sz))
+            else:
+                small += sz
+                nsmall += 1
+        if small:
+            kids.append(self.node("files:" + p, "%d small files" % nsmall, small, "Files under 1 MB each.", False))
+        shared = self.idx.own.get(p, 0) - own_dir - files_total
+        if shared >= MiB:
+            kids.append(self.node("shared:" + p, "Shared files", shared,
+                                  "Files stored once on disk but listed in more than one place (hard links). "
+                                  "Flatpak does this to save space.", False))
+        return kids
+
+    def view(self, nid):
+        kids = self.children(nid)
+        out = []
+        for k in kids:
+            k = dict(k)
+            if k["expandable"]:
+                try:
+                    g = self.children(k["id"])
+                    k["kids"] = [dict(x) for x in g[:TREE_PREVIEW]]
+                    if not g:
+                        k["expandable"] = False
+                except KeyError:
+                    k["expandable"] = False
+            out.append(k)
+        fs = self.sc.fs
+        return {"id": nid, "children": out, "size": sum(k["size"] for k in kids), "used": fs["used"], "total": fs["total"],
+                "free": fs["free"], "steam_counted": self.steam_counted, "non_steam_estimate": max(0, fs["used"] - self.steam_counted)}
+
+
+def runtime_name(fid, names=None):
+    if fid.endswith(".Locale"):
+        base = fid[:-len(".Locale")]
+        return "Translations for " + ((names or {}).get(base) or runtime_name(base))
+    for pat, name in RUNTIME_NAMES:
+        if re.search(pat, fid):
+            return name
+    return fid
+
+
+def tree_view(nid):
+    sc = SCANNER[0]
+    if not sc:
+        return None
+    with sc.tree_lock:
+        if sc.tree is None:
+            sc.tree = StorageTree(sc)
+        return sc.tree.view(nid)
 
 
 # ----------------------------------------------------------------- jobs (move / delete)
@@ -1649,6 +2138,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "forbidden"})
             LAST_SEEN[0] = time.time()
             return self._send(200, public_state())
+        if path == "/api/tree":
+            if not self._authed():
+                return self._send(403, {"error": "forbidden"})
+            LAST_SEEN[0] = time.time()
+            q = parse_qs(urlparse(self.path).query)
+            nid = (q.get("id") or ["root"])[0]
+            try:
+                view = tree_view(nid)
+            except KeyError:
+                return self._send(404, {"error": "That folder isn't in the last scan. Rescan and try again."})
+            if view is None:
+                return self._send(409, {"error": "The scan hasn't finished yet."})
+            view["scan_time"] = STATE["scan"]["time"] if STATE["scan"] else None
+            return self._send(200, view)
         if path == "/api/ping":
             return self._send(200 if self._authed() else 403, {"ok": self._authed()})
         return self._send(404, {"error": "not found"})
@@ -1816,6 +2319,13 @@ def existing_instance():
 def main(argv):
     if "--version" in argv:
         print(APP_NAME, VERSION)
+        return 0
+    if "--tree-json" in argv:
+        sc = Scanner()
+        sc.run()
+        SCANNER[0] = sc
+        nid = argv[argv.index("--tree-json") + 1] if len(argv) > argv.index("--tree-json") + 1 else "root"
+        print(json.dumps(tree_view(nid), indent=1))
         return 0
     if "--scan-json" in argv:
         sc = Scanner()

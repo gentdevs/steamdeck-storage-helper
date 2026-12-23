@@ -118,6 +118,27 @@ label.ack { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; 
 .notice h2 { font-size: 15px; margin: 0 0 6px; color: var(--warning); }
 .notice ul { margin: 6px 0 0; padding-left: 20px; }
 .notice li { margin: 2px 0; }
+/* storage map */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 8px 0 12px; font-size: 14px; }
+.crumbs button { background: none; border: 0; padding: 2px 4px; color: var(--accent); border-radius: 4px; }
+.crumbs button:hover { background: var(--surface-2); }
+.crumbs .here { font-weight: 650; padding: 2px 4px; }
+.crumbs .sep { color: var(--text-secondary); }
+.tm { position: relative; height: clamp(320px, 56vh, 540px); margin: 6px 0 4px; user-select: none; }
+.tb { position: absolute; border-radius: 6px; overflow: hidden; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
+.tb:hover, .tk:hover { outline: 2px solid var(--text-primary); outline-offset: -2px; z-index: 2; }
+.tb.leaf { cursor: default; }
+.tb .th { padding: 5px 8px 0; font-size: 13px; font-weight: 650; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tb .ts { padding: 0 8px; font-size: 12px; opacity: .85; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tk { position: absolute; border-radius: 3px; background: rgba(0,0,0,.22); box-shadow: inset 0 0 0 1px rgba(0,0,0,.3);
+  overflow: hidden; font-size: 11px; padding: 2px 5px; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.tk.leaf { cursor: default; }
+.tk.alt { background: rgba(255,255,255,.12); }
+.tb.sel { outline: 3px solid var(--text-primary); outline-offset: -3px; }
+.row.sel { background: var(--surface-2); }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }
+.split > div { background: var(--surface-2); border-radius: 10px; padding: 10px 14px; border-left: 4px solid; }
+.split .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
 footer { color: var(--text-secondary); font-size: 12px; text-align: center; padding: 20px; }
 </style>
 </head>
@@ -132,11 +153,13 @@ footer { color: var(--text-secondary); font-size: 12px; text-align: center; padd
   </div>
   <nav>
     <button class="on" data-tab="understand">What's using my storage</button>
+    <button data-tab="map">Storage map</button>
     <button data-tab="manage">Move &amp; clean <span class="count" id="actcount">0</span></button>
   </nav>
 </header>
 <main>
   <section id="tab-understand"></section>
+  <section id="tab-map" hidden></section>
   <section id="tab-manage" hidden></section>
 </main>
 <footer>Use at your own discretion · Can't delete or move SteamOS, Steam, installed games or their prefixes · Runs only on this device, nothing is uploaded · <a href="#" id="shownotice" style="color:inherit">Read the notice</a></footer>
@@ -273,6 +296,7 @@ function render() {
   renderUnderstand();
   renderManage();
   renderJob();
+  if (tab === "map") mapRefresh();
 }
 
 /* ---------------- tab 1 ---------------- */
@@ -395,6 +419,190 @@ function renderManage() {
   el.innerHTML = html;
 }
 
+/* ---------------- tab: storage map ---------------- */
+const CAT_COLOR = { games: "--s6", flatpak: "--s4", appdata: "--s5", steam: "--s1", prefix: "--s2", shader: "--s3",
+  home: "--s7", system: "--sys", other: "--s8" };
+const MAP = { stack: [{ id: "root", label: "Internal storage", cat: null }], data: null, scanTime: null, loading: false,
+  error: null, sel: null, cache: {} };
+
+function mapRefresh() {
+  if (!S || !S.scan) { $("#tab-map").innerHTML = `<div class="card muted">Waiting for the scan to finish…</div>`; return; }
+  if (S.scan.time !== MAP.scanTime) { MAP.cache = {}; MAP.scanTime = S.scan.time; mapLoad(); }
+  else if (!MAP.data && !MAP.loading) mapLoad();
+}
+async function mapLoad() {
+  const top = MAP.stack[MAP.stack.length - 1];
+  if (MAP.cache[top.id]) { MAP.data = MAP.cache[top.id]; MAP.error = null; mapRender(); return; }
+  MAP.loading = true; mapRender();
+  try {
+    const d = await api("/api/tree?id=" + encodeURIComponent(top.id));
+    MAP.cache[top.id] = d; MAP.data = d; MAP.error = null;
+  } catch (e) {
+    if (MAP.stack.length > 1 && /isn't in the last scan/.test(e.message)) { MAP.stack = MAP.stack.slice(0, 1); MAP.loading = false; return mapLoad(); }
+    MAP.error = e.message;
+  }
+  MAP.loading = false; MAP.sel = null; mapRender();
+}
+function mapGo(i) { MAP.stack = MAP.stack.slice(0, i + 1); MAP.data = null; mapLoad(); }
+function mapOpen(id, viaId) {
+  const find = (list, x) => (list || []).find(k => k.id === x);
+  let n = find(MAP.data && MAP.data.children, id);
+  if (!n && viaId) {  // a block inside a block: open both levels
+    const p = find(MAP.data.children, viaId);
+    n = p && find(p.kids, id);
+    if (!p || !n) return;
+    MAP.stack.push({ id: p.id, label: p.label, cat: catOf(p) });
+  }
+  if (!n || !n.expandable) return;
+  MAP.stack.push({ id: n.id, label: n.label, cat: catOf(n) });
+  MAP.data = null; mapLoad();
+  $("#tab-map").scrollIntoView({ block: "start" });
+}
+function catOf(n) { return n.cat || MAP.stack[MAP.stack.length - 1].cat || "other"; }
+function colorOf(n) { return CAT_COLOR[catOf(n)] || "--s8"; }
+
+/* Squarified treemap: lays items (sorted big to small) into a w×h box. */
+function squarify(items, x, y, w, h) {
+  const out = [], total = items.reduce((a, i) => a + i.size, 0);
+  if (!total || w <= 0 || h <= 0) return out;
+  const scale = (w * h) / total;
+  let rest = items.map(i => ({ item: i, area: i.size * scale })).filter(r => r.area > 0);
+  while (rest.length) {
+    const short = Math.min(w, h);
+    let row = [rest[0]], best = worst(row, short), i = 1;
+    while (i < rest.length) {
+      const next = row.concat(rest[i]), wv = worst(next, short);
+      if (wv > best) break;
+      row = next; best = wv; i++;
+    }
+    rest = rest.slice(row.length);
+    const area = row.reduce((a, r) => a + r.area, 0);
+    if (w >= h) {
+      const rw = area / h; let yy = y;
+      for (const r of row) { const rh = r.area / rw; out.push({ item: r.item, x, y: yy, w: rw, h: rh }); yy += rh; }
+      x += rw; w -= rw;
+    } else {
+      const rh = area / w; let xx = x;
+      for (const r of row) { const rw = r.area / rh; out.push({ item: r.item, x: xx, y, w: rw, h: rh }); xx += rw; }
+      y += rh; h -= rh;
+    }
+  }
+  return out;
+}
+function worst(row, short) {
+  const s = row.reduce((a, r) => a + r.area, 0), mx = Math.max(...row.map(r => r.area)), mn = Math.min(...row.map(r => r.area));
+  return Math.max(short * short * mx / (s * s), (s * s) / (short * short * mn));
+}
+
+function mapRender() {
+  const el = $("#tab-map");
+  const d = MAP.data, top = MAP.stack[MAP.stack.length - 1];
+  const crumbs = MAP.stack.map((c, i) => i === MAP.stack.length - 1 ? `<span class="here">${esc(c.label)}</span>`
+    : `<button data-go="${i}">${esc(c.label)}</button><span class="sep">›</span>`).join("");
+  let html = `<div class="card"><h2>Storage map: everything on internal storage</h2>
+    <div class="muted small">Each block is sized by the space it takes. Click a block to look inside it. Looking is read-only: nothing changes unless you press a button and confirm.</div>
+    <div class="crumbs">${MAP.stack.length > 1 ? `<button data-go="${MAP.stack.length - 2}" title="Back (Esc)">‹ Back</button><span class="sep">·</span>` : ""}${crumbs}</div>`;
+  if (MAP.error) html += `<p class="err">${esc(MAP.error)}</p>`;
+  if (!d) {
+    html += `<div class="tm" id="tm"><div class="prog indet" style="position:absolute;left:20%;right:20%;top:45%"><div></div></div></div></div>`;
+    el.innerHTML = html; return;
+  }
+  if (top.id === "root") {
+    const ns = d.children.find(k => k.id === "non-steam"), g = d.children.find(k => k.id === "steam-games");
+    html += `<div class="split">
+      <div style="border-color:var(--s6)"><div class="muted small">Steam games and tools (what Steam counts)</div><div class="v">${fmt(g ? g.size : 0)}</div>
+        <div class="muted small">Steam's own figure for these: ${fmt(d.steam_counted)}</div></div>
+      <div style="border-color:var(--s8)"><div class="muted small">Everything else: Gaming Mode calls this "non-Steam"</div><div class="v">${fmt(ns ? ns.size : 0)}</div>
+        <div class="muted small">Used space minus Steam's games and tools. Steam's number can differ a little, since it measures in its own way.</div></div>
+      <div style="border-color:#5a5a5a"><div class="muted small">Free space</div><div class="v">${fmt(d.free)}</div>
+        <div class="muted small">${fmt(d.used)} used of ${fmt(d.total)}</div></div></div>`;
+  }
+  html += `<div class="tm" id="tm" role="img" aria-label="Blocks sized by disk use. The list below has the same items."></div></div>`;
+  html += `<div class="card" style="padding:0"><div style="padding:14px 18px 8px"><h2>${esc(top.label)} <span class="muted small">${fmt(d.size)}</span></h2>
+    <div class="muted small">Biggest first. Percentages are of all used space on internal storage.</div></div>
+    ${d.children.length ? d.children.map(n => mapRowHTML(n) + (n.id === "non-steam" ? (n.kids || []).map(k => mapRowHTML(k, n.id)).join("") : "")).join("")
+      : `<div class="empty">Nothing to show here.</div>`}</div>`;
+  el.innerHTML = html;
+  drawTreemap();
+}
+function mapRowHTML(n, via) {
+  const acts = (n.actions || []).map(a => `<button class="btn small" data-act="${a}" data-id="${esc(n.item)}">${ACT_LABEL[a]}…</button>`).join("");
+  const open = n.expandable ? `<button class="btn small primary" data-open="${esc(n.id)}"${via ? ` data-via="${esc(via)}"` : ""}>Look inside ›</button>` : "";
+  const badge = n.tone === "keep" ? "keep" : n.safety;
+  return `<div class="row" data-row="${esc(n.id)}"${via ? ' style="padding-left:44px"' : ""}><div class="sz">${fmt(n.size)}<div class="muted small" style="font-weight:400">${pct(n.size, MAP.data.used)}</div></div>
+    <div><div class="lbl"><span class="sw" style="display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:7px;background:var(${colorOf(n)})"></span>${esc(n.label)}${badge && BADGE[badge] ? `<span class="badge b-${badge}">${BADGE[badge]}</span>` : ""}</div>
+    ${n.path ? `<div class="path">${esc(n.path)}</div>` : ""}${n.detail ? `<div class="det">${esc(n.detail)}</div>` : ""}</div>
+    <div class="acts">${open}${acts}</div></div>`;
+}
+function drawTreemap() {
+  const tm = $("#tm"); if (!tm || !MAP.data) return;
+  const W = tm.clientWidth, H = tm.clientHeight, GAP = 3;
+  const items = MAP.data.children.filter(k => k.size > 0);
+  let html = "";
+  for (const r of squarify(items, 0, 0, W, H)) {
+    const n = r.item, col = colorOf(n), ink = inkFor(col);
+    const x = r.x + GAP / 2, y = r.y + GAP / 2, w = Math.max(0, r.w - GAP), h = Math.max(0, r.h - GAP);
+    let inner = "";
+    const showText = w > 56 && h > 22;
+    const head = showText ? `<div class="th">${esc(n.label)}</div>${h > 38 ? `<div class="ts">${fmt(n.size)}</div>` : ""}` : "";
+    if (n.kids && n.kids.length && w > 90 && h > 80) {
+      const top = 42, pad = 4;
+      squarify(n.kids.filter(k => k.size > 0), pad, top, w - 2 * pad, h - top - pad).forEach((k, i) => {
+        if (k.w < 3 || k.h < 3) return;
+        const t = k.w > 46 && k.h > 16 ? esc(k.item.label) + (k.h > 32 ? `<br><span style="opacity:.8">${fmt(k.item.size)}</span>` : "") : "";
+        const own = k.item.cat && CAT_COLOR[k.item.cat];  // a group's blocks keep their own colour
+        const st = own ? `;background:var(${own});color:${inkFor(own)}` : "";
+        inner += `<div class="tk ${i % 2 ? "alt" : ""} ${k.item.expandable ? "" : "leaf"}" data-k="${esc(k.item.id)}" data-p="${esc(n.id)}"
+          style="left:${k.x + 1}px;top:${k.y + 1}px;width:${Math.max(0, k.w - 2)}px;height:${Math.max(0, k.h - 2)}px${st}">${t}</div>`;
+      });
+    }
+    html += `<div class="tb ${n.expandable ? "" : "leaf"} ${MAP.sel === n.id ? "sel" : ""}" data-b="${esc(n.id)}"
+      style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:var(${col});color:${ink}">${head}${inner}</div>`;
+  }
+  tm.innerHTML = html;
+}
+function mapFind(id, parent) {
+  const list = MAP.data ? MAP.data.children : [];
+  if (!parent) return list.find(k => k.id === id);
+  const p = list.find(k => k.id === parent);
+  return p && (p.kids || []).find(k => k.id === id);
+}
+document.addEventListener("click", e => {
+  const tk = e.target.closest(".tk"), tb = e.target.closest(".tb");
+  if (tk) {
+    const k = mapFind(tk.dataset.k, tk.dataset.p);
+    if (k && k.expandable) return mapOpen(k.id, tk.dataset.p);
+  }
+  if (tb) {
+    const n = mapFind(tb.dataset.b);
+    if (!n) return;
+    if (n.expandable) return mapOpen(n.id);
+    MAP.sel = n.id; drawTreemap();
+    document.querySelectorAll("#tab-map .row").forEach(r => r.classList.toggle("sel", r.dataset.row === n.id));
+    const row = [...document.querySelectorAll("#tab-map .row")].find(r => r.dataset.row === n.id);
+    if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+});
+document.addEventListener("mousemove", e => {
+  const tip = $("#tip");
+  const tk = e.target.closest && e.target.closest(".tk"), tb = e.target.closest && e.target.closest(".tb");
+  if (!tb) { if (tip.dataset.map) { tip.style.display = "none"; delete tip.dataset.map; } return; }
+  const n = tk ? mapFind(tk.dataset.k, tk.dataset.p) : mapFind(tb.dataset.b);
+  const full = tk ? null : n;
+  if (!n) return;
+  tip.dataset.map = "1";
+  tip.innerHTML = `<b>${esc(n.label)}</b><br>${fmt(n.size)} · ${pct(n.size, MAP.data.used)} of used space` +
+    (full && full.detail ? `<br><span class="muted">${esc(full.detail)}</span>` : "") +
+    `<br><span class="muted small">${n.expandable ? "Click to look inside" : "Nothing deeper to show"}</span>`;
+  tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 300) + "px"; tip.style.top = Math.min(e.clientY + 16, innerHeight - 120) + "px";
+});
+let mapResizeTimer = null;
+addEventListener("resize", () => { clearTimeout(mapResizeTimer); mapResizeTimer = setTimeout(() => tab === "map" && drawTreemap(), 120); });
+addEventListener("keydown", e => {
+  if (e.key === "Escape" && tab === "map" && MAP.stack.length > 1 && !document.querySelector(".overlay.show")) mapGo(MAP.stack.length - 2);
+});
+
 /* ---------------- dialogs ---------------- */
 let pending = null;
 function confirmAction(item, act) {
@@ -450,7 +658,11 @@ document.addEventListener("click", e => {
     tab = b.dataset.tab;
     document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
     $("#tab-understand").hidden = tab !== "understand"; $("#tab-manage").hidden = tab !== "manage";
+    $("#tab-map").hidden = tab !== "map";
+    if (tab === "map") mapRefresh();
   } else if (b.dataset.f) { filter = b.dataset.f; renderUnderstand(); }
+  else if (b.dataset.go !== undefined) mapGo(+b.dataset.go);
+  else if (b.dataset.open) mapOpen(b.dataset.open, b.dataset.via);
   else if (b.dataset.act) { const it = S.scan.items.find(i => i.id === b.dataset.id); if (it) confirmAction(it, b.dataset.act); }
   else if (b.dataset.back) {
     const h = S.history.find(x => x.id === b.dataset.back);

@@ -422,6 +422,77 @@ class HelperTests(unittest.TestCase):
         apps = {dsh.ci_get(v, "appid") & 0xFFFFFFFF: v["AppName"] for v in parsed["shortcuts"].values()}
         self.assertEqual(apps, {SHORTCUT_ID: "A", 42: "B"})
 
+    def test_storage_map(self):
+        """The map's levels add up, use plain labels, and only offer the scan's own guarded actions."""
+        sc, _, res = self.scan()
+        dsh.SCANNER[0] = sc
+        root = dsh.tree_view("root")
+        self.assertEqual(root["size"], root["used"])  # "reserved" fills the gap, so the map adds up to used space
+        ids = {k["id"]: k for k in root["children"]}
+        games = dsh.tree_view("steam-games")
+        self.assertIn("Game: Fake Game", [k["label"] for k in games["children"]])
+        other = dsh.tree_view("non-steam")
+        labels = {k["label"]: k for k in other["children"]}
+        for name in ("Discover apps and runtimes", "Discover apps' data", "Steam app and its runtimes",
+                     "Proton prefixes", "Shader caches", "Other things in your home folder"):
+            self.assertIn(name, labels)
+        self.assertEqual(ids["non-steam"]["size"], other["size"])
+        # The Steam client view leaves out what is shown elsewhere (prefixes, caches, installed games).
+        steam = dsh.tree_view(labels["Steam app and its runtimes"]["id"])
+        sa = [k for k in steam["children"] if k["label"] == "Steam games and game data"][0]
+        sa_kids = dsh.tree_view(sa["id"])["children"]
+        self.assertNotIn("Proton prefixes", [k["label"] for k in sa_kids])
+        # Prefixes are named by game; only the scanner's guarded actions appear.
+        pre = dsh.tree_view(labels["Proton prefixes"]["id"])["children"]
+        by = {k["label"]: k for k in pre}
+        self.assertNotIn("actions", by["Proton prefix: Fake Game"])
+        launcher = by["Proton prefix: Fake Launcher (non-Steam shortcut)"]
+        self.assertEqual(launcher["actions"], ["move"])
+        self.assertIn(launcher["item"], sc.actions)
+        def walk(nid, depth=0):
+            for k in dsh.tree_view(nid)["children"]:
+                if "item" in k:
+                    e = sc.actions[k["item"]]
+                    for a in k["actions"]:
+                        dsh.check_allowed(a, e["path"])  # anything offered passes the guard
+                if k["expandable"] and depth < 6:
+                    walk(k["id"], depth + 1)
+        walk("root")
+        # A folder holding a single folder is skipped through.
+        var = dsh.tree_view(labels["Discover apps' data"]["id"])
+        self.assertIn("Kept App - settings and data", [k["label"] for k in var["children"]])
+        # Files show up with their size; unknown ids are refused.
+        dl = dsh.tree_view("f:" + str(HOME))
+        dlk = [k for k in dl["children"] if k["label"] == "Your Downloads folder"][0]
+        self.assertIn("big-video.mkv", [k["label"] for k in dsh.tree_view(dlk["id"])["children"]])
+        with self.assertRaises(KeyError):
+            dsh.tree_view("d:/etc")
+        with self.assertRaises(KeyError):
+            dsh.tree_view("nonsense")
+
+    def test_storage_map_endpoint(self):
+        sc, _, _ = self.scan()
+        dsh.SCANNER[0] = sc
+        dsh.STATE["scan"] = {"time": 1}
+        srv = dsh.ThreadingHTTPServer(("127.0.0.1", 0), dsh.Handler)
+        dsh.PORT[0] = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % dsh.PORT[0]
+        try:
+            def get(path, headers):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=10) as r:
+                        return r.status, json.loads(r.read())
+                except urllib.error.HTTPError as e:
+                    return e.code, None
+            self.assertEqual(get("/api/tree?id=root", {})[0], 403)
+            code, body = get("/api/tree?id=root", {"X-DSH-Token": dsh.TOKEN})
+            self.assertEqual(code, 200)
+            self.assertTrue(body["children"])
+            self.assertEqual(get("/api/tree?id=d%3A%2Fetc", {"X-DSH-Token": dsh.TOKEN})[0], 404)
+        finally:
+            srv.shutdown()
+
     def test_server_requires_token_and_host(self):
         srv = dsh.ThreadingHTTPServer(("127.0.0.1", 0), dsh.Handler)
         dsh.PORT[0] = srv.server_address[1]

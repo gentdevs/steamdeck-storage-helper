@@ -72,8 +72,10 @@ These are hard rules in the code. The scan decides what to *offer*. Right before
 - **Never your own files.** It can only *move* large files to the SD card (with **Move back**), never delete them.
 - **Never anything that's in use.** If a program has a file open, the action is refused (or, when clearing a cache, that file is skipped).
 - **Never through links.** Paths that pass through a link are refused, so it can't be tricked into acting somewhere else.
+- **Never what another launcher uses.** Heroic, Lutris and Bottles can use Steam's Proton versions and install games anywhere. Their settings are read first, and anything they point at is never deleted.
+- **Never saved games without a second warning.** Before deleting or clearing a folder, it looks inside for things that look like saves (Windows save folders in a prefix, save files, emulator saves and memory cards). If it finds any, a separate warning lists them and needs its own confirmation, and leftover prefixes can be moved to the SD card instead.
 
-What it *can* delete is limited to: shader caches, Steam logs, app caches, Trash, the FFXIV launcher's patch downloads, custom Proton versions no game uses, and leftovers from games and apps that are no longer installed (the "Check first" ones need an extra confirmation tick).
+What it *can* delete is limited to: shader caches, Steam logs, app caches, Trash, the FFXIV launcher's patch downloads, custom Proton versions no game or launcher uses, and leftovers from games and apps that are no longer installed (the "Check first" ones need an extra confirmation tick).
 
 **How a move works:** copy to the SD card → re-read every byte of the copy *from the card* and compare it with the original → only then replace the original with a link. If anything doesn't match, the copy is deleted and the original is untouched. Moves need an ext4 or btrfs card (what the Deck formats cards as). exFAT cards can't hold links, so it tells you instead.
 

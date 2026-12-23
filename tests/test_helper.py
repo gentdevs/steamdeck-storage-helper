@@ -422,6 +422,129 @@ class HelperTests(unittest.TestCase):
         apps = {dsh.ci_get(v, "appid") & 0xFFFFFFFF: v["AppName"] for v in parsed["shortcuts"].values()}
         self.assertEqual(apps, {SHORTCUT_ID: "A", 42: "B"})
 
+    # ---- 0.4.1 safety: other launchers and saved games
+
+    def heroic_game(self, name, data):
+        write(HOME / ".var/app/com.heroicgameslauncher.hgl/config/heroic/GamesConfig" / (name + ".json"),
+              json.dumps(data).encode())
+
+    def test_proton_used_by_heroic_is_kept(self):
+        steam = HOME / ".local/share/Steam"
+        tool = steam / "compatibilitytools.d/GE-Unused"
+        # Heroic writes the path through Steam's ~/.steam link; still the same folder.
+        self.heroic_game("abc", {"abc": {"wineVersion": {"bin": str(HOME / ".steam/steam/compatibilitytools.d/GE-Unused/proton"),
+                                                         "name": "Proton - GE-Unused", "type": "proton"}}})
+        os.makedirs(HOME / ".steam", exist_ok=True)
+        if not os.path.lexists(HOME / ".steam/steam"):
+            os.symlink(steam, HOME / ".steam/steam")
+        _, items, _ = self.scan()
+        it = items["Custom Proton: GE-Unused (used by Heroic)"]
+        self.assertEqual((it["safety"], it["actions"]), ("keep", []))
+        with self.assertRaises(dsh.Refused) as ctx:
+            dsh.check_allowed("delete", tool)
+        self.assertIn("Heroic", str(ctx.exception))
+
+    def test_proton_used_by_heroic_default_or_lutris_is_kept(self):
+        tool = HOME / ".local/share/Steam/compatibilitytools.d/GE-Unused"
+        write(HOME / ".var/app/com.heroicgameslauncher.hgl/config/heroic/config.json",
+              json.dumps({"defaultSettings": {"wineVersion": {"bin": str(tool / "proton")}}}).encode())
+        with self.assertRaises(dsh.Refused):
+            dsh.check_allowed("delete", tool)
+        force_rmtree(HOME / ".var/app/com.heroicgameslauncher.hgl")
+        dsh.check_allowed("delete", tool)  # nothing uses it any more
+        write(HOME / ".config/lutris/games/some-game-123.yml", b"game:\n  exe: game.exe\nwine:\n  version: GE-Unused\n")
+        with self.assertRaises(dsh.Refused) as ctx:
+            dsh.check_allowed("delete", tool)
+        self.assertIn("Lutris", str(ctx.exception))
+        # A similar but different name doesn't count.
+        write(HOME / ".config/lutris/games/some-game-123.yml", b"wine:\n  version: GE-Unused-2\n")
+        dsh.check_allowed("delete", tool)
+        write(HOME / ".local/share/bottles/bottles/MyBottle/bottle.yml", b"Name: MyBottle\nRunner: GE-Unused\n")
+        with self.assertRaises(dsh.Refused) as ctx:
+            dsh.check_allowed("delete", tool)
+        self.assertIn("Bottles", str(ctx.exception))
+
+    def test_leftover_game_folder_used_by_launcher_is_kept(self):
+        old = HOME / ".local/share/Steam/steamapps/common/OldGame"
+        write(HOME / ".var/app/com.heroicgameslauncher.hgl/config/legendary/installed.json",
+              json.dumps({"Fake": {"install_path": str(old)}}).encode())
+        _, items, _ = self.scan()
+        self.assertEqual(items["Leftover game folder: OldGame"]["actions"], [])
+        with self.assertRaises(dsh.Refused):
+            dsh.check_allowed("delete", old)
+
+    def save_check(self, label_part, act="delete"):
+        """The item is flagged, the helper refuses without the second confirmation, and do_delete agrees."""
+        sc, _, _ = self.scan()
+        dsh.SCANNER[0] = sc
+        dsh.accept_terms()
+        iid, e = next((i, x) for i, x in sc.actions.items() if label_part in x["label"])
+        it = next(i for i in sc.items if i["id"] == iid)
+        self.assertTrue(it.get("saves"), "no save warning for " + it["label"])
+        self.assertIn("May hold saved games", it["sub"])
+        code, res = dsh.handle_action({"id": iid, "action": act})
+        self.assertEqual(code, 409)
+        self.assertTrue(res["needs_save_ok"])
+        self.assertTrue(res["saves"]["examples"])
+        self.assertTrue(os.path.exists(e["path"]))
+        with self.assertRaises(dsh.JobError):
+            dsh.do_delete(e, act, new_job())
+        self.assertTrue(os.path.exists(e["path"]))
+        dsh.do_delete(e, act, new_job(), saves_ok=True)
+        return e, res
+
+    def test_leftover_prefix_with_saves_needs_second_ok(self):
+        pfx = HOME / ".local/share/Steam/steamapps/compatdata/999"
+        write(pfx / "pfx/drive_c/users/steamuser/Documents/My Games/Old Game/slot1.dat", os.urandom(30000))
+        write(pfx / "pfx/drive_c/users/steamuser/AppData/Local/Microsoft/junk.bin", os.urandom(30000))
+        e, res = self.save_check("App ID 999")
+        self.assertTrue(res["can_move"])
+        self.assertEqual(res["saves"]["examples"], ["Documents/My Games"])  # listed and counted once
+        self.assertLess(res["saves"]["size"], 64 * 1024)
+        self.assertFalse(any("Microsoft" in x for x in res["saves"]["examples"]))
+        self.assertFalse(pfx.exists())
+
+    def test_leftover_prefix_can_move_instead(self):
+        pfx = HOME / ".local/share/Steam/steamapps/compatdata/999"
+        write(pfx / "pfx/drive_c/users/steamuser/Saved Games/Old/a.sav", os.urandom(100000))
+        sc, items, res = self.scan()
+        it = items["Leftover Proton prefix (App ID 999)"]
+        self.assertIn("move", it["actions"])
+        dsh.check_allowed("move", pfx)
+        msg = dsh.do_move(sc.actions[it["id"]], res["targets"][0], new_job())
+        self.assertIn("Moved", msg)
+        self.assertTrue(os.path.islink(pfx))
+
+    def test_prefix_without_saves_needs_no_second_ok(self):
+        pfx = HOME / ".local/share/Steam/steamapps/compatdata/998"
+        write(pfx / "pfx/drive_c/users/steamuser/AppData/Roaming/Microsoft/x.bin", os.urandom(30000))
+        write(pfx / "pfx/drive_c/windows/system32/save.sav", os.urandom(3000))  # Windows' own files don't count
+        self.assertIsNone(dsh.save_hints(pfx))
+
+    def test_leftover_game_folder_with_saves_needs_second_ok(self):
+        write(HOME / ".local/share/Steam/steamapps/common/OldGame/SaveGames/slot1.bin", os.urandom(20000))
+        self.save_check("Leftover game folder: OldGame")
+
+    def test_leftover_app_data_with_saves_needs_second_ok(self):
+        write(HOME / ".var/app/org.gone.App/config/retroarch/saves/Game.srm", os.urandom(8192))
+        e, res = self.save_check("org.gone.App")
+        self.assertFalse(res["can_move"])
+
+    def test_emulator_saves_are_found_but_controller_profiles_are_not(self):
+        app = HOME / ".var/app/org.gone.App"
+        write(app / "config/dolphin-emu/Profiles/Wiimote/pad.ini", os.urandom(8192))
+        self.assertIsNone(dsh.save_hints(app))
+        write(app / "data/dolphin-emu/GC/USA/Card A/01-GAME.gci", os.urandom(8192))
+        self.assertIn("data/dolphin-emu/GC", dsh.save_hints(app)["examples"])
+
+    def test_cache_with_saves_needs_second_ok(self):
+        write(HOME / ".cache/appA/states/quick.state1", os.urandom(8192))
+        self.save_check("App cache", "clear")
+
+    def test_shader_cache_never_asks_about_saves(self):
+        write(HOME / ".local/share/Steam/steamapps/shadercache/123/saves/x.sav", os.urandom(8192))
+        self.assertFalse(dsh.needs_save_check("delete", HOME / ".local/share/Steam/steamapps/shadercache/123"))
+
     def test_storage_map(self):
         """The map's levels add up, use plain labels, and only offer the scan's own guarded actions."""
         sc, _, res = self.scan()

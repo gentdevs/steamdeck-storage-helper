@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Deck Storage Helper"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # Overrides exist for the test suite; normal use never sets them.
 HOME = Path(os.environ.get("DSH_HOME") or Path.home())
@@ -531,6 +531,225 @@ def app_display_name(root, fid):
     return fid.split(".")[-1]
 
 
+# ----------------------------------------------------------------- other launchers and save data
+#
+# Heroic, Lutris and Bottles can use Proton versions from Steam's compatibilitytools.d and can
+# install games anywhere. Before anything is deleted, their settings are read to make sure none of
+# them points at it. Folders that may hold saved games need a second, separate confirmation.
+
+# (launcher, folder under home, folders inside it to skip)
+LAUNCHER_CONFIG_DIRS = [
+    ("Heroic", ".var/app/com.heroicgameslauncher.hgl/config", ("tools", "images-cache", "icons", "Cache", "logs",
+                                                               "GPUCache", "Code Cache", "metadata", "fontconfig")),
+    ("Heroic", ".config/heroic", ("tools", "images-cache", "icons", "Cache", "logs", "GPUCache", "Code Cache")),
+    ("Heroic", ".config/legendary", ("metadata",)),
+    ("Lutris", ".config/lutris", ()),
+    ("Lutris", ".local/share/lutris", ("runners", "runtime", "covers", "banners", "coverart", "icons", "cache")),
+    ("Lutris", ".var/app/net.lutris.Lutris/config/lutris", ()),
+    ("Lutris", ".var/app/net.lutris.Lutris/data/lutris", ("runners", "runtime", "covers", "banners", "coverart",
+                                                          "icons", "cache")),
+    ("Bottles", ".local/share/bottles", ("runners", "dxvk", "vkd3d", "nvapi", "latencyflex", "components", "temp",
+                                         "templates")),
+    ("Bottles", ".var/app/com.usebottles.bottles/data/bottles", ("runners", "dxvk", "vkd3d", "nvapi", "latencyflex",
+                                                                 "components", "temp", "templates")),
+]
+LAUNCHER_FILE_EXT = (".json", ".yml", ".yaml", ".cfg", ".ini", ".conf", ".toml")
+
+
+def launcher_config_texts():
+    """(launcher, file, text) for every settings file of Heroic, Lutris and Bottles (read-only)."""
+    out = []
+    budget = [20000]
+    for launcher, rel, skip in LAUNCHER_CONFIG_DIRS:
+        base = HOME / rel
+        if not base.is_dir():
+            continue
+        stack = [(str(base), 0)]
+        while stack and budget[0] > 0:
+            d, depth = stack.pop()
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in entries:
+                budget[0] -= 1
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name in skip or depth >= 5:
+                            continue
+                        if launcher == "Bottles" and os.path.basename(d) == "bottles" and depth >= 1:
+                            # inside one bottle: read bottle.yml only, not the Windows files
+                            f = os.path.join(e.path, "bottle.yml")
+                            t = read_text(f)
+                            if t is not None:
+                                out.append((launcher, f, t))
+                            continue
+                        stack.append((e.path, depth + 1))
+                    elif e.is_file(follow_symlinks=False) and e.name.lower().endswith(LAUNCHER_FILE_EXT):
+                        if e.stat(follow_symlinks=False).st_size <= 4 * MiB:
+                            t = read_text(e.path)
+                            if t is not None:
+                                out.append((launcher, e.path, t))
+                except OSError:
+                    continue
+    return out
+
+
+def _path_forms(path):
+    """Ways a launcher might write this path: as is, resolved, through Steam's links, or with ~."""
+    p = os.path.abspath(str(path))
+    forms = {p, os.path.realpath(p)}
+    steam = find_steam_root()
+    if steam:
+        roots = {str(steam), os.path.realpath(str(steam)), str(HOME / ".local/share/Steam"), str(HOME / ".steam/steam"),
+                 str(HOME / ".steam/root")}
+        for r in list(roots):
+            for f in list(forms):
+                if f == r or f.startswith(r + "/"):
+                    rest = f[len(r):]
+                    forms |= {x + rest for x in roots}
+    home = str(HOME)
+    forms |= {"~" + f[len(home):] for f in list(forms) if f.startswith(home + "/")}
+    return {f.rstrip("/") for f in forms}
+
+
+def launcher_refs(path, names=(), texts=None):
+    """Launchers whose settings point at path (or anything inside it), or name it (for Proton versions).
+
+    Returns a sorted list like ["Heroic (game settings)"]."""
+    if texts is None:
+        texts = launcher_config_texts()
+    forms = _path_forms(path)
+    pats = [re.compile(re.escape(f) + r"(?=[/\"'\s,}\]]|$)") for f in sorted(forms, key=len, reverse=True)]
+    namepats = [re.compile(r"(?<![\w.+-])" + re.escape(n) + r"(?![\w.+-])") for n in names if n and len(n) >= 3]
+    found = set()
+    for launcher, f, t in texts:
+        hit = any(p.search(t) for p in pats)
+        if not hit and namepats and not f.endswith(".json"):
+            # Lutris and Bottles name a Proton version by its folder name; Heroic always stores the full path.
+            hit = any(p.search(t) for p in namepats)
+        if hit:
+            found.add(launcher)
+    return sorted(found)
+
+
+SAVE_DIR_RE = re.compile(r"^(saves?|save ?games?|saved ?games|savedata|save_data|savegame|game ?saves?|states|"
+                         r"save ?states|statesaves|memcards?|memory ?cards?|my games|userdata|sram|battery|"
+                         # emulators: Dolphin (GC, Wii), Citra/3DS (sdmc, nand), PCSX2 (memcards), Yuzu/Ryujinx (nand)
+                         r"gc|wii|sdmc|nand|bis)$", re.I)
+SAVE_FILE_RE = re.compile(r"\.(sav|save|savegame|sl2|ess|fos|srm|sram|state\d*|mcr|mcd|gci|dsv|sv)$", re.I)
+PREFIX_SAVE_SPOTS = ["Documents", "My Documents", "Saved Games", "AppData/Local", "AppData/LocalLow",
+                     "AppData/Roaming", "Application Data", "Local Settings/Application Data"]
+# What Proton/Wine put in every new prefix; not saves.
+PREFIX_BOILERPLATE = {"microsoft", "temp", "temporary internet files", "openwith", "history", "cookies",
+                      "d3dscache", "crashdumps", "nvidia", "nvidia corporation", "packages", "programs", "fontcache",
+                      "cef", "connecteddevicesplatform", "vulkan", "mesa_shader_cache", "dxvk", "wine", "steam"}
+
+
+def save_hints(path, limit=60000):
+    """Look for things that may be saved games inside path.
+
+    Returns None, or {"examples": [...], "size": bytes} with up to 5 short examples."""
+    p = str(path)
+    try:
+        if not os.path.isdir(p) or os.path.islink(p):
+            return None
+    except OSError:
+        return None
+    hits = {}  # display name -> size
+
+    def du(d):
+        total = 0
+        for root, dirs, files in os.walk(d, followlinks=False):
+            for f in files:
+                try:
+                    total += os.lstat(os.path.join(root, f)).st_blocks * 512
+                except OSError:
+                    pass
+        return total
+
+    # Windows user folders inside a Proton prefix
+    for users in (os.path.join(p, "pfx/drive_c/users"), os.path.join(p, "drive_c/users")):
+        for user in _ls(users):
+            if user.lower() == "public":
+                continue
+            for spot in PREFIX_SAVE_SPOTS:
+                sd = os.path.join(users, user, spot)
+                if os.path.islink(sd) or not os.path.isdir(sd):
+                    continue
+                for name in _ls(sd):
+                    full = os.path.join(sd, name)
+                    if name.lower() in PREFIX_BOILERPLATE or name.lower().startswith("desktop.ini") or os.path.islink(full):
+                        continue
+                    size = du(full) if os.path.isdir(full) else os.lstat(full).st_blocks * 512
+                    if size >= 4096:
+                        hits[os.path.relpath(full, p)] = size
+    # Save-like folders and files anywhere (not following links)
+    seen = 0
+    for root, dirs, files in os.walk(p, followlinks=False):
+        rel = os.path.relpath(root, p)
+        if "/drive_c/windows" in "/" + rel or rel.startswith("drive_c/windows") or "/system32" in rel.lower():
+            dirs[:] = []
+            continue
+        for d in list(dirs):
+            if SAVE_DIR_RE.match(d):
+                full = os.path.join(root, d)
+                if not os.path.islink(full):
+                    size = du(full)
+                    if size >= 1024:
+                        hits[os.path.relpath(full, p)] = size
+                dirs.remove(d)  # counted as a whole
+        for f in files:
+            if SAVE_FILE_RE.search(f):
+                full = os.path.join(root, f)
+                try:
+                    hits[os.path.relpath(full, p)] = os.lstat(full).st_blocks * 512
+                except OSError:
+                    pass
+        seen += len(files) + len(dirs)
+        if seen > limit:
+            break
+    if not hits:
+        return None
+    # Drop entries inside another one so sizes aren't counted twice.
+    keys = sorted(hits, key=len)
+    top = [k for k in keys if not any(k != o and k.startswith(o + "/") for o in keys)]
+    # In a prefix, show the Windows-folder entry rather than its full path.
+    top.sort(key=lambda k: -hits[k])
+    short = lambda k: re.sub(r"^(pfx/)?drive_c/users/[^/]+/", "", k)  # "Documents/My Games/..." reads better
+    return {"examples": [short(k) for k in top[:5]], "more": max(0, len(top) - 5),
+            "size": sum(hits[k] for k in top)}
+
+
+def proton_names(path):
+    """The folder name plus the names a custom Proton version registers with Steam."""
+    names = {os.path.basename(str(path))}
+    vdf = ci_get(parse_vdf(read_text(os.path.join(str(path), "compatibilitytool.vdf"))), "compatibilitytools", "compat_tools")
+    if isinstance(vdf, dict):
+        names |= set(vdf.keys())
+        for v in vdf.values():
+            dn = ci_get(v, "display_name")
+            if isinstance(dn, str):
+                names.add(dn)
+    return names
+
+
+def saves_text(h):
+    ex = ", ".join(h["examples"]) + (" and %d more" % h["more"] if h.get("more") else "")
+    return "May hold saved games (%s): %s" % (human(h["size"]), ex)
+
+
+# Deleting or clearing these never needs the save check (rebuilt automatically, or program files).
+def needs_save_check(action, path):
+    p = os.path.abspath(str(path))
+    steam = find_steam_root()
+    if steam and is_within(p, steam):
+        parts = os.path.relpath(p, str(steam)).split("/")
+        if parts[0] in ("logs", "compatibilitytools.d") or parts[:2] == ["steamapps", "shadercache"]:
+            return False
+    return action in ("delete", "clear")
+
+
 # ----------------------------------------------------------------- scanning
 
 SAFETY_ORDER = {"safe": 0, "review": 1, "move": 2, "steam": 3, "moved": 4, "keep": 5, "info": 6}
@@ -643,6 +862,7 @@ class Scanner:
         steam_root = find_steam_root()
         si = steam_info(steam_root)
         self.steam_root, self.si, self.parent_walked, self.fs = steam_root, si, parent_walked, fs
+        self.launcher_texts = launcher_config_texts()
         buckets = {k: 0 for k, _ in BUCKETS}
 
         # --- Steam
@@ -747,6 +967,7 @@ class Scanner:
                      "overhead) and files this app isn't allowed to read. Managed by the system.", "keep", size=sys_rest)
             self.items[-1]["path"] = "(system)"
 
+        self.check_removals()
         self.items.sort(key=lambda it: -it["size"])
         return {
             "time": time.time(),
@@ -759,6 +980,33 @@ class Scanner:
             "steam_found": bool(steam_root),
             "files_scanned": idx.files,
         }
+
+    def check_removals(self):
+        """Last checks on everything offered for deleting or clearing: other launchers, and saved games."""
+        for it in self.items:
+            e = self.actions.get(it["id"])
+            if not e or not ({"delete", "clear"} & set(e["actions"])):
+                continue
+            path = e["path"]
+            if not needs_save_check("delete", path):
+                continue
+            if "delete" in e["actions"]:
+                others = launcher_refs(path, (), self.launcher_texts)
+                if others:
+                    it["actions"] = [a for a in it["actions"] if a != "delete"]
+                    e["actions"] = list(it["actions"])
+                    it["safety"] = "keep" if not it["actions"] else it["safety"]
+                    it["detail"] += " %s's settings point here, so it won't be deleted." % " and ".join(others)
+                    if not it["actions"]:
+                        del self.actions[it["id"]]
+                        continue
+            h = save_hints(path)
+            if h:
+                it["saves"] = h
+                it["sub"] = (it["sub"] + "  ·  " if it["sub"] else "") + saves_text(h)
+                if it["safety"] == "safe":
+                    it["safety"] = "review"
+                e["safety"] = it["safety"]
 
     # -- Steam
     def scan_steam(self, root, si):
@@ -831,15 +1079,17 @@ class Scanner:
             elif d == "0":
                 self.add(p, "leftovers", "Broken leftover Proton prefix (ID 0)",
                          "A prefix with ID 0 doesn't belong to any game; Steam sometimes creates one by mistake. Safe to delete.",
-                         "safe", ["delete"])
+                         "safe", ["delete", "move"], group="Proton prefixes")
             elif d.isdigit() and int(d) >= 2 ** 31:
                 self.add(p, "leftovers", "Leftover Proton prefix from a removed non-Steam shortcut (ID %s)" % d,
                          "No current non-Steam shortcut uses this prefix, so it's probably from one you removed. It can "
-                         "still hold files that program saved. Delete it if you don't need them.", "review", ["delete"])
+                         "still hold files that program saved. Delete it if you don't need them, or move it to the SD card "
+                         "to keep them.", "review", ["delete", "move"], group="Proton prefixes")
             elif d.isdigit():
                 self.add(p, "leftovers", "Leftover Proton prefix (App ID %s)" % d,
                          "No installed game or shortcut uses this prefix. It may still hold save files for a game without "
-                         "Steam Cloud saves. Delete it if you're done with that game.", "review", ["delete"],
+                         "Steam Cloud saves. Delete it if you're done with that game, or move it to the SD card to keep it.",
+                         "review", ["delete", "move"], group="Proton prefixes",
                          sub="Look up the ID on steamdb.info to see which game it was.")
             else:
                 self.add(p, "prefix", "Proton prefix: " + d,
@@ -880,15 +1130,18 @@ class Scanner:
                 continue
             size = idx.size(p)
             accounted += size
-            names = {d}
-            vdf = ci_get(parse_vdf(read_text(p / "compatibilitytool.vdf")), "compatibilitytools", "compat_tools")
-            if isinstance(vdf, dict):
-                names |= set(vdf.keys())
-            if used is None:
+            names = proton_names(p)
+            others = launcher_refs(p, names, self.launcher_texts)
+            if others:
+                self.add(p, "steam", "Custom Proton: %s (used by %s)" % (d, " and ".join(others)),
+                         "A Proton version added by hand or with ProtonUp-Qt. %s is set to use it for at least one game "
+                         "(other launchers can use Steam's Proton versions), so it won't be offered for deletion."
+                         % " and ".join(others), "keep")
+            elif used is None:
                 self.add(p, "steam", "Custom Proton: " + d,
                          "A Proton version added by hand or with ProtonUp-Qt. Steam's settings couldn't be read, so this "
                          "app can't tell whether a game uses it, so it won't offer to delete it.", "keep")
-            elif names & used:
+            elif set(names) & used:
                 self.add(p, "steam", "Custom Proton: %s (in use)" % d,
                          "A Proton version added by hand or with ProtonUp-Qt. At least one game (or your default) is set "
                          "to use it.", "keep")
@@ -1747,6 +2000,15 @@ def installed_flatpak_ids():
 
 def check_allowed(action, path):
     """Raise Refused unless this exact action on this exact path is on the allowlist."""
+    _check_allowed_base(action, path)
+    if action == "delete" and needs_save_check(action, path):
+        others = launcher_refs(path)
+        if others:
+            raise Refused("Blocked: %s's settings point at this folder, so deleting it could break a game there."
+                          % " and ".join(others))
+
+
+def _check_allowed_base(action, path):
     p = os.path.abspath(str(path))
     home = os.path.abspath(str(HOME))
     if action not in ("move", "delete", "clear"):
@@ -1776,8 +2038,8 @@ def check_allowed(action, path):
             aid = parts[2]
             if aid in si["games"]:
                 raise Refused("Blocked: this prefix belongs to an installed Steam game.")
-            if action == "move" and aid in si["shortcuts"]:
-                return
+            if action == "move":
+                return  # a shortcut's prefix, or a leftover one (installed games were refused above)
             if action == "delete" and aid not in si["shortcuts"]:
                 return
             raise Refused("Blocked: this prefix belongs to one of your non-Steam shortcuts.")
@@ -1795,6 +2057,9 @@ def check_allowed(action, path):
                 names |= set(vdf.keys())
             if names & used:
                 raise Refused("Blocked: a game is set to use this Proton version.")
+            others = launcher_refs(p, proton_names(p))
+            if others:
+                raise Refused("Blocked: %s is set to use this Proton version." % " and ".join(others))
             return
         raise Refused("Blocked: only shader caches, leftover prefixes, unused custom Proton versions, leftover game "
                       "folders and logs inside Steam can be changed.")
@@ -1943,9 +2208,11 @@ def do_move_back(hid, job):
     return "Moved %s back to internal storage." % human(total)
 
 
-def do_delete(entry, mode, job):
+def do_delete(entry, mode, job, saves_ok=False):
     path = entry["path"]
     check_allowed(mode, path)
+    if not saves_ok and needs_save_check(mode, path) and save_hints(path):
+        raise JobError("This may hold saved games, and that wasn't confirmed. Nothing was deleted.")
     job["phase"] = "Checking"
     opened = open_paths()
     before = fs_usage(HOME)["free"]
@@ -2087,8 +2354,14 @@ def handle_action(body):
             return 400, {"error": "No SD card found to move to."}
         ok = start_job("Moving " + entry["label"], lambda job: do_move(entry, target, job))
     else:
+        saves_ok = body.get("saves_ok") is True
+        if needs_save_check(action, entry["path"]) and not saves_ok:
+            h = save_hints(entry["path"])
+            if h:
+                return 409, {"error": "This may hold saved games.", "needs_save_ok": True, "saves": h,
+                             "can_move": "move" in entry["actions"]}
         verb = "Clearing " if action == "clear" else "Deleting "
-        ok = start_job(verb + entry["label"], lambda job: do_delete(entry, action, job))
+        ok = start_job(verb + entry["label"], lambda job: do_delete(entry, action, job, saves_ok))
     return (200, {"ok": True}) if ok else (409, {"error": "Another task is still running."})
 
 

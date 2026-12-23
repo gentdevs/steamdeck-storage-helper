@@ -114,6 +114,9 @@ label.ack { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; 
 .meter.crit .fill { background: var(--critical); }
 .meter .flag { color: var(--warning); font-weight: 650; }
 .meter.crit .flag { color: var(--critical); }
+.savewarn { border: 2px solid var(--warning); }
+.savewarn h3 { color: var(--warning); }
+.savewarn ul { margin: 6px 0; padding-left: 20px; font-family: ui-monospace, "Noto Sans Mono", monospace; font-size: 13px; word-break: break-all; }
 .notice { border: 1px solid #5a4a14; background: #221d0c; border-radius: 12px; padding: 14px 18px; margin-bottom: 16px; font-size: 14px; }
 .notice h2 { font-size: 15px; margin: 0 0 6px; color: var(--warning); }
 .notice ul { margin: 6px 0 0; padding-left: 20px; }
@@ -213,6 +216,13 @@ footer { color: var(--text-secondary); font-size: 12px; text-align: center; padd
   <div class="btns"><button class="btn" id="c-cancel">Cancel</button><button class="btn primary" id="c-ok"></button></div>
 </div></div>
 
+<div class="overlay" id="saves"><div class="modal savewarn" role="alertdialog" aria-modal="true" aria-labelledby="s-title">
+  <h3 id="s-title">⚠ This may contain saved games</h3>
+  <div id="s-body"></div>
+  <label class="ack"><input type="checkbox" id="s-ack"> I understand anything saved in here will be gone for good.</label>
+  <div class="btns"><button class="btn" id="s-cancel">Cancel</button><button class="btn primary" id="s-move" hidden>Move to SD card instead</button><button class="btn danger" id="s-ok" disabled></button></div>
+</div></div>
+
 <div class="overlay" id="progress"><div class="modal" role="dialog" aria-modal="true">
   <h3 id="p-title"></h3>
   <div id="p-phase" class="muted"></div>
@@ -276,7 +286,7 @@ async function api(path, body) {
   if (body !== undefined) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   const r = await fetch(path, opt);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok) { const err = new Error(j.error || ("HTTP " + r.status)); err.data = j; throw err; }
   return j;
 }
 
@@ -684,10 +694,38 @@ function confirmAction(item, act) {
     body = what + `<p>Everything <b>inside</b> this folder is permanently deleted (the folder itself stays). Files an open program is using are skipped.</p><p class="muted small">${esc(item.detail)}</p><p><b>This can't be undone.</b></p>`;
   } else {
     title = "Delete permanently?"; okText = "Delete"; danger = true; ack = item.safety === "review";
-    body = what + `<p class="muted small">${esc(item.detail)}</p><p><b>This permanently deletes it and can't be undone.</b></p>` +
+    body = what + `<p class="muted small">${esc(item.detail)}</p>` +
+      (item.saves ? `<div class="warnbox">It looks like it may hold saved games (${fmt(item.saves.size)}). You'll be asked about them next.</div>` : "") +
+      `<p><b>This permanently deletes it and can't be undone.</b></p>` +
       (ack ? `<label class="ack"><input type="checkbox" id="c-ack"> I've checked I don't need anything in it (like save files).</label>` : "");
   }
   openConfirm(title, body, okText, danger, ack, () => api("/api/action", { id: item.id, action: act, target: S.target }));
+  pendingCtx = { item, act };
+}
+/* Second, separate warning when what's being removed may hold saved games. The helper asks for it
+   (it checks again right before acting), so it can't be skipped. */
+let pendingCtx = null;
+function savesConfirm(item, act, info) {
+  const h = info.saves, t = S.scan.targets.find(x => x.path === S.target);
+  const verb = act === "clear" ? "Clear" : "Delete";
+  $("#s-body").innerHTML = `<div class="what"><b>${esc(item.label)}</b><div class="path small muted" style="word-break:break-all">${esc(item.path)}</div></div>
+    <p>Inside, there's what looks like saved game data (<b>${fmt(h.size)}</b>), for example:</p>
+    <ul>${h.examples.map(x => `<li>${esc(x)}</li>`).join("")}${h.more ? `<li>…and ${h.more} more</li>` : ""}</ul>
+    <p><b>These will be lost unless you've backed them up or they're synced to Steam Cloud.</b> Not every game syncs its saves, and games from other launchers or emulators usually don't.</p>
+    ${info.can_move ? `<p class="muted small">Not sure? Move it to the SD card instead: it keeps everything, frees the internal space, and can be moved back.</p>` : ""}`;
+  const ok = $("#s-ok"), ackBox = $("#s-ack"), mv = $("#s-move");
+  ok.textContent = verb + " anyway"; ok.disabled = true; ackBox.checked = false;
+  ackBox.onchange = () => ok.disabled = !ackBox.checked;
+  mv.hidden = !(info.can_move && t && t.links);
+  const close = () => $("#saves").classList.remove("show");
+  $("#s-cancel").onclick = close;
+  mv.onclick = () => { close(); confirmAction(item, "move"); };
+  ok.onclick = async () => {
+    close();
+    try { await api("/api/action", { id: item.id, action: act, target: S.target, saves_ok: true }); seenJob = null; poll(); }
+    catch (e) { alert(e.message); }
+  };
+  $("#saves").classList.add("show"); $("#s-cancel").focus();
 }
 function openConfirm(title, body, okText, danger, ack, fn) {
   $("#c-title").textContent = title; $("#c-body").innerHTML = body;
@@ -696,11 +734,15 @@ function openConfirm(title, body, okText, danger, ack, fn) {
   if (ack) $("#c-ack").addEventListener("change", e => ok.disabled = !e.target.checked);
   pending = fn; $("#confirm").classList.add("show"); ok.focus();
 }
-$("#c-cancel").onclick = () => { $("#confirm").classList.remove("show"); pending = null; };
+$("#c-cancel").onclick = () => { $("#confirm").classList.remove("show"); pending = null; pendingCtx = null; };
 $("#c-ok").onclick = async () => {
   $("#confirm").classList.remove("show");
-  const fn = pending; pending = null;
-  try { await fn(); seenJob = null; poll(); } catch (e) { alert(e.message); }
+  const fn = pending, ctx = pendingCtx; pending = null; pendingCtx = null;
+  try { await fn(); seenJob = null; poll(); }
+  catch (e) {
+    if (e.data && e.data.needs_save_ok && ctx) savesConfirm(ctx.item, ctx.act, e.data);
+    else alert(e.message);
+  }
 };
 function renderJob() {
   const j = S.job, ov = $("#progress");

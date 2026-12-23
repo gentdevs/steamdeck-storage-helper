@@ -135,7 +135,34 @@ label.ack { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; 
 .tk.leaf { cursor: default; }
 .tk.alt { background: rgba(255,255,255,.12); }
 .tb.sel { outline: 3px solid var(--text-primary); outline-offset: -3px; }
-.row.sel { background: var(--surface-2); }
+body.wide main { max-width: 1500px; }
+.mapgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+@media (min-width: 1000px) { .mapgrid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); } .mapgrid .tm { margin: 0; } }
+.mtab-wrap { max-height: clamp(320px, 56vh, 540px); overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+@media (max-width: 999px) { .mtab-wrap { max-height: none; } }
+.mtab { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.mtab col.c-size { width: 74px; } .mtab col.c-pct { width: 96px; } .mtab col.c-loc { width: 118px; } .mtab col.c-chev { width: 24px; }
+.mtab th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; padding: 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.mtab th button { background: none; border: 0; padding: 8px 10px; font-weight: 650; color: var(--text-secondary); width: 100%; text-align: inherit; }
+.mtab th[aria-sort="ascending"] button, .mtab th[aria-sort="descending"] button { color: var(--text-primary); }
+.mtab th.num { text-align: right; }
+.mtab td { padding: 8px 10px; border-top: 1px solid var(--line); vertical-align: top; }
+.mtab tr.go { cursor: pointer; }
+.mtab tr.hot td, .mtab tr.sel td { background: var(--surface-2); }
+.mtab .lbl { font-weight: 600; word-break: break-word; }
+.mtab .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 7px; }
+.mtab .det { color: var(--text-secondary); margin-top: 2px; font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.mtab .racts { margin-top: 6px; }
+.mtab td.sub { padding-left: 28px; }
+.mtab .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mtab .pbar { height: 4px; background: var(--surface-2); border-radius: 2px; margin-top: 4px; min-width: 50px; }
+.mtab .pbar > div { height: 100%; border-radius: 2px; }
+.mtab .loc { font-family: ui-monospace, "Noto Sans Mono", monospace; font-size: 11px; color: var(--text-secondary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.mtab .chev { color: var(--accent); font-size: 18px; font-weight: 700; padding: 6px 4px 0 0; }
+.mtab th button { overflow: hidden; text-overflow: ellipsis; }
+.tb.hot { outline: 2px solid var(--text-primary); outline-offset: -2px; z-index: 2; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }
 .split > div { background: var(--surface-2); border-radius: 10px; padding: 10px 14px; border-left: 4px solid; }
 .split .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -423,7 +450,7 @@ function renderManage() {
 const CAT_COLOR = { games: "--s6", flatpak: "--s4", appdata: "--s5", steam: "--s1", prefix: "--s2", shader: "--s3",
   home: "--s7", system: "--sys", other: "--s8" };
 const MAP = { stack: [{ id: "root", label: "Internal storage", cat: null }], data: null, scanTime: null, loading: false,
-  error: null, sel: null, cache: {} };
+  error: null, sel: null, cache: {}, sort: { key: "size", dir: -1 } };
 
 function mapRefresh() {
   if (!S || !S.scan) { $("#tab-map").innerHTML = `<div class="card muted">Waiting for the scan to finish…</div>`; return; }
@@ -500,14 +527,8 @@ function mapRender() {
   const crumbs = MAP.stack.map((c, i) => i === MAP.stack.length - 1 ? `<span class="here">${esc(c.label)}</span>`
     : `<button data-go="${i}">${esc(c.label)}</button><span class="sep">›</span>`).join("");
   let html = `<div class="card"><h2>Storage map: everything on internal storage</h2>
-    <div class="muted small">Each block is sized by the space it takes. Click a block to look inside it. Looking is read-only: nothing changes unless you press a button and confirm.</div>
-    <div class="crumbs">${MAP.stack.length > 1 ? `<button data-go="${MAP.stack.length - 2}" title="Back (Esc)">‹ Back</button><span class="sep">·</span>` : ""}${crumbs}</div>`;
-  if (MAP.error) html += `<p class="err">${esc(MAP.error)}</p>`;
-  if (!d) {
-    html += `<div class="tm" id="tm"><div class="prog indet" style="position:absolute;left:20%;right:20%;top:45%"><div></div></div></div></div>`;
-    el.innerHTML = html; return;
-  }
-  if (top.id === "root") {
+    <div class="muted small">Each block is sized by the space it takes, and the table lists the same items. Click a block or a row to look inside it. Looking is read-only: nothing changes unless you press a button and confirm.</div>`;
+  if (d && top.id === "root") {
     const ns = d.children.find(k => k.id === "non-steam"), g = d.children.find(k => k.id === "steam-games");
     html += `<div class="split">
       <div style="border-color:var(--s6)"><div class="muted small">Steam games and tools (what Steam counts)</div><div class="v">${fmt(g ? g.size : 0)}</div>
@@ -517,22 +538,55 @@ function mapRender() {
       <div style="border-color:#5a5a5a"><div class="muted small">Free space</div><div class="v">${fmt(d.free)}</div>
         <div class="muted small">${fmt(d.used)} used of ${fmt(d.total)}</div></div></div>`;
   }
-  html += `<div class="tm" id="tm" role="img" aria-label="Blocks sized by disk use. The list below has the same items."></div></div>`;
-  html += `<div class="card" style="padding:0"><div style="padding:14px 18px 8px"><h2>${esc(top.label)} <span class="muted small">${fmt(d.size)}</span></h2>
-    <div class="muted small">Biggest first. Percentages are of all used space on internal storage.</div></div>
-    ${d.children.length ? d.children.map(n => mapRowHTML(n) + (n.id === "non-steam" ? (n.kids || []).map(k => mapRowHTML(k, n.id)).join("") : "")).join("")
-      : `<div class="empty">Nothing to show here.</div>`}</div>`;
+  html += `<div class="crumbs">${MAP.stack.length > 1 ? `<button data-go="${MAP.stack.length - 2}" title="Back (Esc)">‹ Back</button><span class="sep">·</span>` : ""}${crumbs}
+    ${d ? `<span class="muted small" style="margin-left:auto">${fmt(d.size)} · ${pct(d.size, d.used)} of used space</span>` : ""}</div>`;
+  if (MAP.error) html += `<p class="err">${esc(MAP.error)}</p>`;
+  if (!d) {
+    html += `<div class="tm" id="tm"><div class="prog indet" style="position:absolute;left:20%;right:20%;top:45%"><div></div></div></div></div>`;
+    el.innerHTML = html; return;
+  }
+  html += `<div class="mapgrid"><div class="tm" id="tm" role="img" aria-label="Blocks sized by disk use. The table has the same items."></div>
+    <div class="mtab-wrap" id="mtab">${mapTableHTML(d)}</div></div></div>`;
   el.innerHTML = html;
   drawTreemap();
 }
-function mapRowHTML(n, via) {
-  const acts = (n.actions || []).map(a => `<button class="btn small" data-act="${a}" data-id="${esc(n.item)}">${ACT_LABEL[a]}…</button>`).join("");
-  const open = n.expandable ? `<button class="btn small primary" data-open="${esc(n.id)}"${via ? ` data-via="${esc(via)}"` : ""}>Look inside ›</button>` : "";
+function mapSorted(list) {
+  const { key, dir } = MAP.sort;
+  const val = n => key === "name" ? n.label.toLowerCase() : key === "loc" ? (n.path || "~~").toLowerCase() : n.size;  // size and pct
+  return [...list].sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir || b.size - a.size; });
+}
+function mapTableHTML(d) {
+  const th = (key, label, cls) => {
+    const on = MAP.sort.key === key, arrow = on ? (MAP.sort.dir < 0 ? " ▾" : " ▴") : "";
+    return `<th class="${cls || ""}" aria-sort="${on ? (MAP.sort.dir < 0 ? "descending" : "ascending") : "none"}"><button data-sort="${key}">${label}${arrow}</button></th>`;
+  };
+  let rows = "";
+  for (const n of mapSorted(d.children)) {
+    rows += mapRowHTML(n, null, d.size);
+    if (n.id === "non-steam") for (const k of mapSorted(n.kids || [])) rows += mapRowHTML(k, n, n.size);
+  }
+  return `<table class="mtab"><colgroup><col><col class="c-size"><col class="c-pct"><col class="c-loc"><col class="c-chev"></colgroup><thead><tr>${th("name", "Name")}${th("size", "Size", "num")}${th("pct", "% of level", "num")}${th("loc", "Location")}<th></th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="5" class="muted">Nothing to show here.</td></tr>`}</tbody></table>`;
+}
+function mapRowHTML(n, via, parentSize) {
+  const acts = (n.actions || []).map(a => `<button class="btn small" data-act="${a}" data-id="${esc(n.item)}">${ACT_LABEL[a]}…</button>`).join(" ");
   const badge = n.tone === "keep" ? "keep" : n.safety;
-  return `<div class="row" data-row="${esc(n.id)}"${via ? ' style="padding-left:44px"' : ""}><div class="sz">${fmt(n.size)}<div class="muted small" style="font-weight:400">${pct(n.size, MAP.data.used)}</div></div>
-    <div><div class="lbl"><span class="sw" style="display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:7px;background:var(${colorOf(n)})"></span>${esc(n.label)}${badge && BADGE[badge] ? `<span class="badge b-${badge}">${BADGE[badge]}</span>` : ""}</div>
-    ${n.path ? `<div class="path">${esc(n.path)}</div>` : ""}${n.detail ? `<div class="det">${esc(n.detail)}</div>` : ""}</div>
-    <div class="acts">${open}${acts}</div></div>`;
+  const p = parentSize ? 100 * n.size / parentSize : 0;
+  return `<tr data-row="${esc(n.id)}" ${via ? `data-via="${esc(via.id)}"` : ""} class="${n.expandable ? "go" : ""} ${MAP.sel === n.id ? "sel" : ""}"
+      title="${n.expandable ? "Click to look inside" : ""}">
+    <td class="${via ? "sub" : ""}"><div class="lbl"><span class="sw" style="background:var(${colorOf(n)})"></span>${esc(n.label)}${badge && BADGE[badge] ? `<span class="badge b-${badge}">${BADGE[badge]}</span>` : ""}</div>
+      ${n.detail ? `<div class="det" title="${esc(n.detail)}">${esc(n.detail)}</div>` : ""}${acts ? `<div class="racts">${acts}</div>` : ""}</td>
+    <td class="num"><b>${fmt(n.size)}</b></td>
+    <td class="num">${p < 0.1 && p > 0 ? "<0.1" : p.toFixed(p < 10 ? 1 : 0)}%<div class="pbar"><div style="width:${Math.min(100, p).toFixed(1)}%;background:var(${colorOf(n)})"></div></div></td>
+    <td class="loc" title="${esc(n.path)}"><span dir="ltr">${esc(n.path || "—")}</span></td>
+    <td class="chev">${n.expandable ? "›" : ""}</td></tr>`;
+}
+function mapSelect(id, scroll) {
+  MAP.sel = id;
+  document.querySelectorAll("#tm .tb").forEach(b => b.classList.toggle("sel", b.dataset.b === id));
+  document.querySelectorAll("#mtab tr[data-row]").forEach(r => r.classList.toggle("sel", r.dataset.row === id));
+  const row = document.querySelector(`#mtab tr[data-row="${CSS.escape(id)}"]`);
+  if (scroll && row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 function drawTreemap() {
   const tm = $("#tm"); if (!tm || !MAP.data) return;
@@ -577,11 +631,22 @@ document.addEventListener("click", e => {
     const n = mapFind(tb.dataset.b);
     if (!n) return;
     if (n.expandable) return mapOpen(n.id);
-    MAP.sel = n.id; drawTreemap();
-    document.querySelectorAll("#tab-map .row").forEach(r => r.classList.toggle("sel", r.dataset.row === n.id));
-    const row = [...document.querySelectorAll("#tab-map .row")].find(r => r.dataset.row === n.id);
-    if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    mapSelect(n.id, true);
+    return;
   }
+  const tr = e.target.closest("#mtab tr[data-row]");
+  if (tr && !e.target.closest("button")) {
+    const n = tr.dataset.via ? mapFind(tr.dataset.row, tr.dataset.via) : mapFind(tr.dataset.row);
+    if (n && n.expandable) mapOpen(n.id, tr.dataset.via);
+    else if (n) mapSelect(tr.dataset.via || n.id, false);
+  }
+});
+document.addEventListener("mouseover", e => {
+  const tr = e.target.closest && e.target.closest("#mtab tr[data-row]");
+  const tb = e.target.closest && e.target.closest("#tm .tb");
+  const id = tr ? (tr.dataset.via || tr.dataset.row) : tb ? tb.dataset.b : null;
+  document.querySelectorAll("#tm .tb").forEach(b => b.classList.toggle("hot", b.dataset.b === id));
+  document.querySelectorAll("#mtab tr[data-row]").forEach(r => r.classList.toggle("hot", !!id && (r.dataset.row === id)));
 });
 document.addEventListener("mousemove", e => {
   const tip = $("#tip");
@@ -659,9 +724,15 @@ document.addEventListener("click", e => {
     document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
     $("#tab-understand").hidden = tab !== "understand"; $("#tab-manage").hidden = tab !== "manage";
     $("#tab-map").hidden = tab !== "map";
+    document.body.classList.toggle("wide", tab === "map");
     if (tab === "map") mapRefresh();
   } else if (b.dataset.f) { filter = b.dataset.f; renderUnderstand(); }
   else if (b.dataset.go !== undefined) mapGo(+b.dataset.go);
+  else if (b.dataset.sort) {
+    const k = b.dataset.sort;
+    MAP.sort = MAP.sort.key === k ? { key: k, dir: -MAP.sort.dir } : { key: k, dir: k === "size" || k === "pct" ? -1 : 1 };
+    $("#mtab").innerHTML = mapTableHTML(MAP.data);
+  }
   else if (b.dataset.open) mapOpen(b.dataset.open, b.dataset.via);
   else if (b.dataset.act) { const it = S.scan.items.find(i => i.id === b.dataset.id); if (it) confirmAction(it, b.dataset.act); }
   else if (b.dataset.back) {

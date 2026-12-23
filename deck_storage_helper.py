@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "Deck Storage Helper"
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 # Overrides exist for the test suite; normal use never sets them.
 HOME = Path(os.environ.get("DSH_HOME") or Path.home())

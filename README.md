@@ -55,7 +55,9 @@ The first time it opens you'll see the notice above; tick the box to continue. T
 | ! **Check first** | Leftovers from uninstalled games and apps that might still hold saves |
 | ■ **Keep** | Steam, runtimes, prefixes of installed games, system files. No buttons at all |
 
-**Tab 2: Move & clean.** Buttons for the safe and movable items, a list of everything it moved with **Move back**, and the one Flatpak command for removing unused runtimes.
+**Tab 2: Storage map.** Everything on internal storage as blocks sized by the space they take, with a table beside it. Click a block or a row to look inside (see [Storage map](#storage-map) below).
+
+**Tab 3: Move & clean.** Buttons for the safe and movable items, a list of everything it moved with **Move back**, and the one Flatpak command for removing unused runtimes.
 
 ![Move & clean](docs/screenshot-manage.png)
 
@@ -82,6 +84,14 @@ What it *can* delete is limited to: shader caches, Steam logs, app caches, Trash
 - The window uses Qt's web view, which is part of KDE and already on every Steam Deck. It keeps no browsing history or cookies. If it's ever missing, the app opens in your normal browser instead.
 - It writes only small files in `~/.local/share/deck-storage-helper/` (readable only by you): the move log (so you can move things back), whether you accepted the notice, and a temporary file while it runs.
 
+## Storage map
+
+The **Storage map** tab shows everything on the Deck's internal drive as nested blocks, each sized by the space it takes, with a sortable table of the same items beside it. Click a block or a row to go one level deeper: Discover apps → each app and runtime, Steam → Proton prefixes and shader caches named by game, Heroic → its Wine and Proton versions, and so on. The breadcrumb or **Back** goes up again.
+
+The top level splits what Steam counts as games from what Gaming Mode's storage screen calls **non-Steam**, so you can see what that number is made of: Discover apps, their data, Steam's own files, prefixes, shader caches, the swap file and SteamOS's own data. Looking is read-only; any delete or move buttons are the same guarded ones as in the other tabs.
+
+![Storage map](docs/screenshot-map.jpg)
+
 ## For developers
 
 One Python file using only the standard library (`deck_storage_helper.py`), the page (`page.html`), and a tiny Qt window file (`window.qml`).
@@ -89,6 +99,7 @@ One Python file using only the standard library (`deck_storage_helper.py`), the 
 ```bash
 python3 -m unittest discover -s tests -v   # builds a fake Deck in a temp folder; never touches your files
 python3 deck_storage_helper.py --scan-json # print the scan without starting the page
+python3 deck_storage_helper.py --tree-json root  # print one level of the storage map
 python3 deck_storage_helper.py --browser   # open in the browser instead of the app window
 python3 tools/build_release.py             # makes dist/DeckStorageHelper-v<version>.zip for a GitHub release
 ```
